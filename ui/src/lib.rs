@@ -38,6 +38,7 @@ mod coach;
 mod comp;
 mod report;
 mod history;
+mod inbox;
 mod news;
 mod prefetch;
 mod scout;
@@ -476,7 +477,9 @@ extern "C" fn panel(x1: i32, y1: i32, x2: i32, y2: i32, mut flags: u32, mut colo
                 // a news row: its date cell joins the selection, with a gold marker at the left
                 fill(*dx1, *dy1, *dx2 + 1, *dy2, SELECTED);
                 fill(*dx1, *dy1, *dx1 + 3, *dy2, GOLD);
-                put(*dx1 + 12, *dy1, *dx2, *dy2, 0x9, *font, LIGHT, &latin1(&news::short_date(date)));
+                if !inbox::active() {
+                    put(*dx1 + 12, *dy1, *dx2, *dy2, 0x9, *font, LIGHT, &latin1(&news::short_date(date)));
+                }
                 SELECTED_ROW = (y1, date.clone(), Vec::new());
             }
         }
@@ -492,8 +495,7 @@ static mut COLUMN_FONTS: Vec<((i32, i32, u32), u32)> = Vec::new();
 /// menu's frame); the last menu row darkened, and its index in its menu.
 static mut ROW_PANEL: (i32, i32, i32, i32) = (0, 0, 0, 0);
 /// The last game button cmui drew as a flat steel blue face (its label follows in the text hook).
-static mut BLUE_BUTTON: (i32, i32, i32, i32) = (0, 0, 0, 0);
-static mut LAST_FRAME: (i32, i32, i32, i32) = (0, 0, 0, 0);
+static mut BLUE_BUTTON: (i32, i32, i32, i32) = (0, 0, 0, 0);static mut LAST_FRAME: (i32, i32, i32, i32) = (0, 0, 0, 0);
 static mut MENU_ROW: (i32, i32, i32, i32) = (0, 0, 0, 0);
 static mut MENU_INDEX: i32 = 0;
 /// An outline panel drawn since the last menu row (the frame of a menu being drawn whole).
@@ -977,7 +979,14 @@ unsafe fn story_header(rect: (i32, i32, i32, i32), head: &[u8], date: &[u8], fon
     // (a low header: the size that stays clear of the date under it)
     let tall = |n: u32| game::<extern "C" fn(i32) -> i32>(FONT_HEIGHT)(n as i32);
     let big = if small_screen() { font & !0xffff | (2..=7).rev().find(|&n| tall(n) * 5 / 4 <= h * 47 / 100).unwrap_or(2) } else { big };
-    put(tx, y1 + 8, x2 - 16, y1 + h * 55 / 100, 0x9, big, GOLD, &latin1(head));
+    // the inbox's Respond at the header's right, gold (friends: it was hard to see, 2026-11-30)
+    let respond = inbox::respond();
+    let title_end = respond.as_ref().map_or(x2 - 16, |r| r.0 .0 - 16);
+    put(tx, y1 + 8, title_end, y1 + h * 55 / 100, 0x9, big, GOLD, &latin1(head));
+    if let Some(((bx1, by1, bx2, by2), label, live)) = respond {
+        rounded(bx1, by1, bx2, by2, if live { GOLD } else { [0x3a, 0x3f, 0x47] }, 8);
+        text_at((bx1 + bx2) / 2, by1, by2, font & !0xffff | 3, if live { [0x1a, 0x1c, 0x20] } else { LIGHT }, &label, 1);
+    }
     put(tx, y1 + h * 52 / 100, x2 - 16, y1 + h * 80 / 100, 0x9, smaller(font, 2), GREY, &latin1(date));
     let dx = tx + text_width(smaller(font, 2), date) + 20;
     news::category(dx, y1 + h * 54 / 100, y1 + h * 78 / 100, smaller(font, 3), head);
@@ -1699,16 +1708,22 @@ fn text_box_hooked(x1: i32, y1: i32, x2: i32, y2: i32, flags: u32, mut font: u32
                 let small = smaller(font, 2); // (also on a first draw, before any stats table)
                 NEWS_DATE = Some((x1, y1, x2, y2, t.to_vec(), small));
                 fill(x1, y1, x2 + 1, y2, AREA);
-                put(x1 + 12, y1, x2, y2, 0x9, small, GREY, &latin1(&news::short_date(t)));
+                // (the inbox draws the date at the row's right, `news::inbox_row`)
+                if !inbox::active() {
+                    put(x1 + 12, y1, x2, y2, 0x9, small, GREY, &latin1(&news::short_date(t)));
+                }
                 return;
             }
             #[allow(static_mut_refs)]
             if y1 == SELECTED_ROW.0 && x1 > NEWS_DATE.as_ref().map_or(i32::MAX, |d| d.2) {
                 SELECTED_ROW.2 = t.to_vec();
             }
+            // (the inbox's story column is narrower: the game cuts a long title, "... for van den")
             #[allow(static_mut_refs)]
-            if on(NEWS) && !t.is_empty() && t == SELECTED_ROW.2.as_slice() && y2 - y1 > sy(40) && y1 > SELECTED_ROW.0 {
-                STORY = Some((LAST_DARK, t.to_vec(), SELECTED_ROW.1.clone(), font, Vec::new()));
+            let story_title = t == SELECTED_ROW.2.as_slice() || (inbox::in_story(x1) && t.len() >= 8 && SELECTED_ROW.2.starts_with(t));
+            #[allow(static_mut_refs)]
+            if on(NEWS) && !t.is_empty() && story_title && y2 - y1 > sy(40) && (y1 > SELECTED_ROW.0 || inbox::in_story(x1)) {
+                STORY = Some((LAST_DARK, SELECTED_ROW.2.clone(), SELECTED_ROW.1.clone(), font, Vec::new()));
                 return;
             }
             if on(NEWS) && news::row(x1, y1, x2, y2, font, colour, t) {
@@ -1764,8 +1779,7 @@ fn text_box_hooked(x1: i32, y1: i32, x2: i32, y2: i32, flags: u32, mut font: u32
                 let dark = (c >> 11 & 31) * 2 + (c >> 5 & 63) + (c & 31) * 2 < 90;
                 if b.2 > b.0 && dark && x1 >= b.0 - 2 && x2 <= b.2 + 2 && y1 >= b.1 - 2 && y2 <= b.3 + 2 {
                     colour = colour & !0xffff | rgb(LIGHT) as u32;
-                }
-            }
+                }            }
             if on(THEME_ON) && (x1, y1, x2, y2) == ROW_PANEL && s.starts_with(b"     ") {
                 menu_row(x1, y1, x2, y2, &mut colour);
             }
@@ -8228,6 +8242,7 @@ extern "system" fn DllMain(module: usize, reason: u32, _reserved: usize) -> i32 
             local::install();
             if on(NEWS) {
                 cheesecorner::install();
+                inbox::install();
             }
             if on(STADIUM) {
                 shop::install();

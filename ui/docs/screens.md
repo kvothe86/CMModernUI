@@ -113,6 +113,7 @@ Check: `suite.ps1 ... search` (`_search_ability`, `_search_potential`). Specs: `
 | List rows (icon, short date) | `news::row`, `news::short_date`, `news::icon` |
 | Links / chips / clicks | `news::link_list`, `word_links`, `story_links`, `pointer` (REMAP), `clicked`, `news_input` (0x7892b0), `PENDING_CLUB` |
 | Mark all read, Next Unread | `news::mark_button`, `mark_all_read`, `PENDING_MARK` |
+| Inbox layout (list left, story right, gold Respond in the header; 2026-11-30) | `inbox.rs` (the build 0x7881e0's calls re-boxed), `news::inbox_row`, `story_header` |
 | Client links | see [network.md](network.md) |
 
 Check: `suite.ps1 ... news`; for clicks use `click <name>` on a story word. Fixes: FIXES "News".

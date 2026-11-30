@@ -241,6 +241,7 @@ Ajax host + PSV client; tes2 = 9.9.25 before Real Madrid v Ajax).
 
 | Symptom | Cause | Code | How to see it | Status |
 |---|---|---|---|---|
+| News as an inbox (user 2026-11-30, mockup `ui\docs\news_inbox_mockup.html`); friends: Respond / Confirm hard to see | the build 0x7881e0 stacks list, button row, story in 800x600 grid units (`re\decomp\0x7881e0.asm`) | `inbox.rs`: its 15 calls to add_area / add_item / text items / area text get new boxes (list left, story right, Respond at the header's right); 0x5a at 0x788730 = the row count; `news::inbox_row` (two lines at 1680, one on small screens), `mark_button` row 2, `story_header` draws Respond gold, `pointer` lets it through, story match by column (`inbox::in_story`); kinds: "files his report" scout, " lose" match, "to buy" transfer | `ui\night13\cycle.ps1` (E:\CM25 Glory_v3, News); Confirm: Continue, "Dortmund set to buy Tielemans" | shots 1680 / 1280x800 / 800x600 in `ui\night13\`; Confirm click opens Confirm Transfer Offer; build 97CC41 installed everywhere, uncommitted; not seen by the user |
 | Award stories without a link to the award's page (user, 2026-10-31) | the game has them, kind 0x7d4 (object its staff competition, opened by `award_screens_open_award_screen`), `link_names` left that kind out | `news.rs` `link_names` (and a trace line for kinds it leaves out) | NETWORK.sav 10.6.02: "World Player of the Year award decided" | checked 2026-10-31 run K, single player: word and chip open the awards page, Back returns. Not seen on a client |
 
 ## Bug round 2026-11-01: buttons and small screens

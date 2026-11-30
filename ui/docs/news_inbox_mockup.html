@@ -1,0 +1,146 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>cmui news: inbox layout mockup</title>
+<style>
+  :root {
+    --bg: #0d1b20; --panel: #13252b; --panel2: #182e35; --line: #2a434b;
+    --green: #0a8a2c; --gold: #e8b84a; --link: #5ab4ff; --text: #f2f2f2; --dim: #9fb2b8;
+    --side: #b5584a;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #000; font: bold 15px Eurostile, "Microgramma", "Arial Narrow", Arial, sans-serif; color: var(--text); }
+  .game { width: 1680px; height: 1050px; margin: 0 auto; display: flex; background: var(--bg); }
+
+  /* left menu bar, as in the game */
+  .side { width: 110px; background: var(--side); padding: 8px 4px; display: flex; flex-direction: column; gap: 4px; }
+  .side div { background: #8f3e33; border-radius: 3px; text-align: center; padding: 10px 2px; font-size: 13px; }
+  .side .date { color: var(--gold); }
+
+  .main { flex: 1; padding: 14px 18px; display: flex; flex-direction: column; gap: 10px; }
+  .head { height: 100px; background: var(--green); border: 1px solid #26b04c; display: flex; align-items: center; padding: 0 40px; }
+  .head h1 { flex: 1; text-align: center; color: var(--gold); margin: 0; font-size: 28px; text-shadow: 1px 1px 2px #000; }
+
+  .tabs, .tabs2 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; }
+  .tabs div, .tabs2 div { background: var(--panel); padding: 12px; text-align: center; font-size: 19px; }
+  .tabs .on { background: var(--gold); color: #111; border-radius: 4px; }
+
+  /* the inbox: list left, reading pane right */
+  .inbox { flex: 1; display: grid; grid-template-columns: 560px 1fr; gap: 10px; min-height: 0; }
+  .list, .read { background: var(--panel); border: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0; }
+
+  .tools { display: flex; gap: 6px; padding: 8px; border-bottom: 1px solid var(--line); }
+  .btn { background: var(--panel2); border: 1px solid var(--line); color: var(--dim); padding: 6px 10px; font-size: 12px; cursor: pointer; }
+  .btn.ttx { background: #000; color: #ff0; border-color: var(--gold); }
+  .tools .filter { flex: 1; background: #0a1418; border: 1px solid var(--line); color: var(--dim); padding: 6px 8px; font: inherit; font-size: 12px; }
+
+  .items { overflow-y: auto; flex: 1; }
+  .day { padding: 6px 12px; font-size: 12px; color: var(--gold); background: #0f1f24; border-bottom: 1px solid var(--line); position: sticky; top: 0; }
+  .item { display: grid; grid-template-columns: 10px 34px 1fr auto; gap: 10px; align-items: center; padding: 9px 12px; border-bottom: 1px solid #1d343b; cursor: pointer; }
+  .item:hover { background: var(--panel2); }
+  .item.sel { background: #3a3218; box-shadow: inset 4px 0 var(--gold); }
+  .item .dot { width: 8px; height: 8px; border-radius: 50%; }
+  .item.unread .dot { background: var(--gold); }
+  .item .t { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .item.unread .t { color: #fff; } .item:not(.unread) .t { color: #c8d3d6; font-weight: normal; }
+  .item .p { font-size: 12px; color: var(--dim); font-weight: normal; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .item .time { font-size: 11px; color: var(--dim); align-self: start; }
+
+  .crest { display: inline-grid; place-items: center; border-radius: 50%; font-size: 10px; color: #fff; border: 2px solid #fff; flex: none; }
+  .c34 { width: 34px; height: 34px; } .c80 { width: 80px; height: 80px; font-size: 18px; border-width: 3px; } .c22 { width: 22px; height: 22px; font-size: 8px; border-width: 1px; }
+
+  .read .top { display: flex; gap: 18px; align-items: center; padding: 18px 22px; border-bottom: 1px solid var(--line); }
+  .read h2 { margin: 0 0 6px; color: var(--gold); font-size: 30px; }
+  .meta { font-size: 13px; color: var(--dim); }
+  .tag { background: #123a5c; color: var(--link); padding: 2px 8px; margin-left: 12px; font-size: 12px; }
+  .body { padding: 22px; font-size: 21px; line-height: 1.6; flex: 1; overflow-y: auto; }
+  .body a { color: var(--link); text-decoration: none; } .body a:hover { text-decoration: underline; }
+  .strip { margin: 0 22px 22px; background: #1c2b30; border-left: 3px solid var(--link); padding: 10px 14px; display: flex; gap: 28px; font-size: 14px; }
+  .strip span { display: flex; gap: 8px; align-items: center; cursor: pointer; }
+  .flag-nl { width: 18px; height: 12px; background: linear-gradient(#ae1c28 33%, #fff 33% 66%, #21468b 66%); }
+
+  .nav { display: grid; grid-template-columns: 3fr 1fr; gap: 6px; }
+  .nav div { background: #1f4870; color: #9bb3c8; text-align: center; padding: 14px; font-size: 20px; }
+</style>
+</head>
+<body>
+<div class="game">
+  <div class="side">
+    <div class="date">Sunday<br>22.7.01 AM</div>
+    <div>◀ ▶</div><div>Continue Game</div><div>Test Manager</div><div>Competitions</div>
+    <div>Nations &amp; Clubs</div><div>Find</div><div>CM Challenge</div><div>Coach</div><div>Game Options</div>
+  </div>
+
+  <div class="main">
+    <div class="head"><span class="crest c80" style="background:#0a8a2c">FS</span><h1>Test Manager News</h1></div>
+    <div class="tabs"><div class="on">All</div><div>Messages</div><div>Competitions</div><div>Injuries and Bans</div></div>
+
+    <div class="inbox">
+      <div class="list">
+        <div class="tools">
+          <button class="btn ttx">Teletext</button>
+          <input class="filter" placeholder="Filter…">
+          <button class="btn">✔ Mark all read</button>
+          <button class="btn">Next Unread</button>
+        </div>
+        <div class="items" id="items"></div>
+      </div>
+
+      <div class="read">
+        <div class="top">
+          <span class="crest c80" id="rc"></span>
+          <div><h2 id="rt"></h2><div class="meta"><span id="rd"></span><span class="tag" id="rg"></span></div></div>
+        </div>
+        <div class="body" id="rb"></div>
+        <div class="strip" id="rs"></div>
+      </div>
+    </div>
+
+    <div class="tabs2"><div>Contracts and Media</div><div>Transfers</div><div>Jobs</div><div>Records</div></div>
+    <div class="nav"><div>Back</div><div>Next</div></div>
+  </div>
+</div>
+
+<script>
+// ponytail: mock data only; crests are coloured circles standing in for the real crest bitmaps
+const clubs = {
+  Eindhoven: ['#1d5fae', 'EIN'], Excelsior: ['#d0101a', 'EXC'], Cambuur: ['#e8c400', 'CAM'],
+  Groningen: ['#118a3c', 'GRO'], 'Racing Genk': ['#1a3c8c', 'GNK'], Fortuna: ['#0a8a2c', 'FS'],
+};
+const crest = (c, size) => `<span class="crest ${size}" style="background:${clubs[c][0]}">${clubs[c][1]}</span>`;
+const news = [
+  ['Eindhoven', 'Dennis Schaap', '€400,000', true],
+  ['Excelsior', 'Rick Doornbos', '€250,000', true],
+  ['Excelsior', 'Dennis Schaap', '€325,000', false],
+  ['Cambuur', 'Dennis Schaap', '€300,000', false],
+  ['Groningen', 'Mario Hernandez', '€550,000', false],
+  ['Racing Genk', 'Jeroen Stam', '€700,000', false],
+].map(([club, player, fee, unread]) => ({
+  club, player, fee, unread,
+  title: `${club} transfer bid for ${player.split(' ').pop()}`,
+  preview: `${club} have made an offer of ${fee} for ${player}.`,
+}));
+
+function show(i) {
+  const n = news[i]; n.unread = false;
+  document.querySelectorAll('.item').forEach((el, j) => {
+    el.classList.toggle('sel', j === i); el.classList.toggle('unread', news[j].unread);
+  });
+  rc.outerHTML = `<span class="crest c80" id="rc" style="background:${clubs[n.club][0]}">${clubs[n.club][1]}</span>`;
+  rt.textContent = n.title; rd.textContent = 'Sun 22nd Jul AM'; rg.textContent = 'TRANSFER';
+  rb.innerHTML = `<a href="#">${n.club}</a> have made an offer of ${n.fee} for <a href="#">${n.player}</a>.<br><br>` +
+                 `<a href="#">Fortuna</a> have accepted the offer.`;
+  rs.innerHTML = `<span>${crest(n.club, 'c22')} ${n.club}</span><span><i class="flag-nl"></i> ${n.player}</span>`;
+}
+
+items.innerHTML = '<div class="day">Sunday 22 July</div>' + news.map((n, i) => `
+  <div class="item${n.unread ? ' unread' : ''}" onclick="show(${i})">
+    <span class="dot"></span>${crest(n.club, 'c34')}
+    <div><div class="t">⇄ ${n.title}</div><div class="p">${n.preview}</div></div>
+    <span class="time">AM</span>
+  </div>`).join('');
+show(0);
+</script>
+</body>
+</html>

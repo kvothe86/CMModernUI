@@ -103,6 +103,16 @@ fn kinds_of_headlines() {
     assert!(kind(b"Finland call up Kolvar") != Kind::Fine);
     assert!(kind(b"Dunmere reach cup final") != Kind::Fine);
     assert!(kind(b"Kolvar in fine form") != Kind::Fine);
+    // the inbox's rows of 2026-11-30: a scout's report, a reserves' result
+    assert!(kind(b"Kalonji files his report on Bergraaf") == Kind::Scout);
+    assert!(kind(b"Twente Reserves lose") == Kind::Match);
+    assert!(kind(b"Dortmund II lose") == Kind::Match);
+    assert!(kind(b"Dortmund set to buy Tielemans") == Kind::Transfer);
+    assert!(kind(b"Doornbos put up for sale") == Kind::Transfer);
+    assert!(kind(b"Youth coach's monthly report - Richard van der Wal") == Kind::Youth);
+    assert!(kind(b"Physio's monthly report - Maurice van der Meer") == Kind::Injury);
+    assert!(kind(b"Chief scout's monthly report - Jan Louers") == Kind::Scout);
+    assert!(kind(b"Board expecting difficult season") == Kind::Club);
     assert_eq!(short_date(b"31.12.28"), b"31 Dec");
     assert_eq!(short_date(b"Mon 1 Jan AM"), b"Mon 1 Jan");
 }
@@ -114,7 +124,7 @@ fn kind(head: &[u8]) -> Kind {
     // (whole words: "fine" is no "Finland", "finest" or "final")
     let word = |ws: &[&str]| h.split(|c: char| !c.is_alphanumeric()).any(|x| ws.contains(&x));
     // ("fine" also an adjective: "Kolvar in fine form"; a fine has the FA, "over", wages with it)
-    if any(&["youth intake", "youngster"]) {
+    if any(&["youth intake", "youngster", "youth coach's"]) {
         Kind::Youth
     } else if word(&["fined"]) || (word(&["fine", "fines"]) && word(&["fa", "over", "wages", "for", "club"])) {
         Kind::Fine
@@ -127,9 +137,9 @@ fn kind(head: &[u8]) -> Kind {
         // words in it, "Board want the title" was MATCH, "Board disappointed by manager verdict"
         // PLAYER, play2 2026-11-22)
         Kind::Club
-    } else if any(&["injur", "back in training", "fitness", "out for", "resumes", "surgery", "knock", "returns to"]) {
+    } else if any(&["injur", "physio's", "back in training", "fitness", "out for", "resumes", "surgery", "knock", "returns to"]) {
         Kind::Injury
-    } else if any(&["scout"]) {
+    } else if any(&["scout", "files his report", "files her report"]) {
         Kind::Scout
     } else if any(&["record"]) {
         Kind::Record
@@ -141,13 +151,13 @@ fn kind(head: &[u8]) -> Kind {
         Kind::Contract
     } else if finished_transfer(head) {
         Kind::Signed
-    } else if any(&["transfer", "bid", "sign", "offer", "loan", "fee", "joins", "accepts", "move", "swap", "release", "free agent", "target"]) || gets_player(head) {
+    } else if any(&["transfer", "bid", "sign", "offer", "to buy", "loan", "fee", "joins", "accepts", "move", "swap", "release", "free agent", "target", "for sale"]) || gets_player(head) {
         Kind::Transfer
     } else if any(&["rumour", "linked", "mark on", "media", "speculat", "claims", "press", "tipped", "backs", "warns", "insists", "says"]) {
         Kind::Media
     } else if any(&["award", "player of", "manager of", "team of", "golden", "of the month", "of the year"]) {
         Kind::Award
-    } else if any(&[" v ", " win", " draw", "beat", "defeat", "result", "match", "victory", "thrash", "cup", "league", "fixture", "goal", "title", "promot", "relegat"]) {
+    } else if any(&[" v ", " win", " draw", " lose", "beat", "defeat", "result", "match", "victory", "thrash", "cup", "league", "fixture", "goal", "title", "promot", "relegat"]) {
         Kind::Match
     } else if any(&["board", "chairman", "manager", "job", "sacked", "appointed", "resign", "takeover", "financ", "stadium", "message", "squad"]) {
         Kind::Club
@@ -278,7 +288,16 @@ unsafe fn icon(k: Kind, cx: i32, cy: i32, r: i32) {
             fill(cx + r / 6, cy - r, cx + r / 2, cy - r / 4, [0xd8, 0x30, 0x30]);
             dot(cx, cy + r / 4, r * 6 / 10, c);
         }
-        Kind::Club => dot(cx, cy, r * 6 / 10, c),
+        Kind::Club => {
+            // a shield: square shoulders, narrowing to a point
+            let w = r * 8 / 10;
+            fill(cx - w, cy - r, cx + w + 1, cy, c);
+            for i in 0..=r {
+                let half = w * (r - i) / r;
+                fill(cx - half, cy + i, cx + half + 1, cy + i + 1, c);
+            }
+            fill(cx - (r / 5).max(1), cy - r * 6 / 10, cx + (r / 5).max(1) + 1, cy + r / 2, darker(c));
+        }
         Kind::Youth => {
             // a seedling: a stem from the bottom, a leaf either side near the top
             let a = (r / 6).max(1);
@@ -286,7 +305,16 @@ unsafe fn icon(k: Kind, cx: i32, cy: i32, r: i32) {
             dot(cx - r / 2, cy - r / 3, (r * 4 / 10).max(2), c);
             dot(cx + r / 2, cy - r * 6 / 10, (r * 4 / 10).max(2), c);
         }
-        Kind::Other => dot(cx, cy, r * 4 / 10, c),
+        Kind::Other => {
+            // a newspaper: a page, a headline bar, lines of text
+            let w = r * 9 / 10;
+            fill(cx - w, cy - r, cx + w + 1, cy + r + 1, [0xb8, 0xbe, 0xc8]);
+            fill(cx - w + 2, cy - r + 2, cx + w - 1, cy - r / 3, [0x3a, 0x3f, 0x47]);
+            for k in 0..3 {
+                let y = cy + k * (r / 3).max(2);
+                fill(cx - w + 2, y, cx + w - 1, y + 1, [0x5a, 0x60, 0x68]);
+            }
+        }
     }
 }
 
@@ -336,6 +364,10 @@ pub unsafe fn row(x1: i32, y1: i32, _x2: i32, y2: i32, font: u32, colour: u32, t
     // (this process's own palette slots, not the host's: night 8 audit)
     let (unread_c, read_c) = ((UNREAD_COLOUR as *const u16).read_unaligned(), (READ_COLOUR as *const u16).read_unaligned());
     let unread = unread_c != read_c && colour as u16 == unread_c;
+    if crate::inbox::active() {
+        inbox_row(d.0, y1, _x2, y2, font, unread, t, &d.4);
+        return true;
+    }
     let (h, cy) = (y2 - y1, (y1 + y2) / 2);
     let mut x = x1 + 10;
     if unread {
@@ -356,6 +388,54 @@ pub unsafe fn row(x1: i32, y1: i32, _x2: i32, y2: i32, font: u32, colour: u32, t
     x += h + 4;
     text_at(x, y1, y2, font, if unread { WHITE } else { DIM }, t, 0);
     true
+}
+
+/// A row of the news inbox (inbox.rs), across the date's cell and the headline's: the unread dot,
+/// the crest (or the kind's icon, a staff portrait), the headline with the short date at the right
+/// and under it the kind's icon and category in its colour, as a mail client lists its mail.
+unsafe fn inbox_row(left: i32, y1: i32, right: i32, y2: i32, font: u32, unread: bool, t: &[u8], date: &[u8]) {
+    let h = y2 - y1;
+    let (mid, pad) = (y1 + h * 52 / 100, h / 10);
+    if unread {
+        dot(left + 9, y1 + h / 2, (h / 12).max(3), GOLD);
+    }
+    let tile = h - 2 * pad;
+    let x = left + 20;
+    if crate::cheesecorner::is_his(t) {
+        crate::cheesecorner::photo(x, y1 + pad, tile);
+    } else if crate::staff::photo(t, x, y1 + pad, tile) {
+        // (a staff member's monthly report: his portrait)
+    } else if let Some(key) = row_crest(t) {
+        draw_crest(&key, x, y1 + pad, tile);
+    } else {
+        // no crest (a player's name, the board): the kind's icon on a tile of its colour, as a
+        // mail client's avatar (the user: a bare dot was boring, 2026-11-30)
+        let c = label(kind(t)).1;
+        let tint = c.map(|v| (v as u32 * 22 / 100 + 0x1c * 78 / 100) as u8);
+        rounded(x, y1 + pad, x + tile, y1 + pad + tile, tint, tile / 4);
+        icon(kind(t), x + tile / 2, y1 + pad + tile / 2, tile * 30 / 100);
+    }
+    let tx = x + tile + 14;
+    let small = smaller(font, 1);
+    let d = short_date(date);
+    // a small screen: one line, the date without its weekday ("26 Jul"), no category line
+    if small_screen() {
+        let d: Vec<u8> = d.splitn(2, |&c| c == b' ').nth(1).unwrap_or(&d).to_vec();
+        let dw = text_width(small, &d);
+        text_at(right - 6, y1, y2, small, if unread { GOLD } else { DIM }, &d, 2);
+        // (1280x800: the game's row font filled the row; a size down there, as 800x600 has it)
+        let f = if screen().0 >= 1024 { smaller(font, 1) } else { font };
+        put(tx - 6, y1, right - 14 - dw, y2, 0x9, f, if unread { WHITE } else { [0xc8, 0xcc, 0xd2] }, &latin1(t));
+        return;
+    }
+    let dw = text_width(small, &d);
+    text_at(right - 12, y1 + pad, mid, small, if unread { GOLD } else { DIM }, &d, 2);
+    put(tx, y1 + pad, right - 24 - dw, mid, 0x9, font,if unread { WHITE } else { [0xc8, 0xcc, 0xd2] }, &latin1(t));
+    let k = kind(t);
+    let r = h * 13 / 100;
+    icon(k, tx + r, mid + (y2 - pad - mid) / 2, r);
+    let (name, c) = label(k);
+    text_at(tx + 2 * r + 8, mid, y2 - pad, smaller(font, 2), c, name, 0);
 }
 
 /// The Next Unread button and the filter's label as drawn this frame; the tabs and buttons of
@@ -420,14 +500,31 @@ pub unsafe fn mark_button(full_frame: bool) {
         return;
     };
     flat_tabs(&tabs);
+    // (the inbox on a small screen: the three buttons share the list's column, a font down and a
+    // shorter Mark all read; their words ran out of the buttons at 800x600)
+    let tight = crate::inbox::active() && small_screen();
+    let font = if tight { smaller(font, 1) } else { font };
+    let mark: &[u8] = if tight { b"All read" } else { b"Mark all read" };
     // Next Unread flat like Mark all read (dim when the game disables it: flags bit 0x20)
     fill(x1, y1, x2, y2, if NEXT_ACTIVE { CHIP } else { [0x22, 0x25, 0x2a] });
     for (a, b, c, d) in [(x1, y1, x2, y1 + 1), (x1, y2 - 1, x2, y2), (x1, y1, x1 + 1, y2), (x2 - 1, y1, x2, y2)] {
         fill(a, b, c, d, if NEXT_ACTIVE { [0x8a, 0x70, 0x34] } else { [0x34, 0x38, 0x40] });
     }
     text_at((x1 + x2) / 2, y1, y2, font, if NEXT_ACTIVE { LIGHT } else { [0x6a, 0x70, 0x78] }, b"Next Unread", 1);
-    let right = if FILTER_LEFT > 0 { FILTER_LEFT - 12 } else { x1 - 8 };
-    let r = (right - (x2 - x1), y1, right, y2);
+    let tw = text_width(font, b"Teletext") + if tight { 16 } else { 36 };
+    // the inbox (inbox.rs): Teletext and Mark all read on their own row under the filter's, across
+    // the list's column; else Mark all read left of the filter, Teletext left of that
+    let (r, t) = if crate::inbox::active() {
+        // (Next Unread is on that row, at its right: inbox.rs)
+        let left = crate::inbox::list_left();
+        let t = (left, y1, left + tw, y2);
+        ((t.2 + 10, y1, x1 - 10, y2), t)
+    } else {
+        let right = if FILTER_LEFT > 0 { FILTER_LEFT - 12 } else { x1 - 8 };
+        let r = (right - (x2 - x1), y1, right, y2);
+        (r, (r.0 - 12 - tw, y1, r.0 - 12, y2))
+    };
+    let (y1, y2) = (r.1, r.3);
     let active = remote::CLIENT || markable(channel());
     fill(r.0, r.1, r.2, r.3, if active { CHIP } else { [0x22, 0x25, 0x2a] });
     let edge = if active { [0x8a, 0x70, 0x34] } else { [0x34, 0x38, 0x40] };
@@ -435,7 +532,7 @@ pub unsafe fn mark_button(full_frame: bool) {
         fill(a, b, c, d, edge);
     }
     // a tick before the words
-    let w = text_width(font, b"Mark all read");
+    let w = text_width(font, mark);
     let (cx, cy) = ((r.0 + r.2) / 2 - w / 2 - 12, (y1 + y2) / 2);
     let tick = if active { GOLD } else { [0x5a, 0x60, 0x68] };
     for i in 0..4 {
@@ -444,12 +541,10 @@ pub unsafe fn mark_button(full_frame: bool) {
     for i in 0..7 {
         fill(cx + 3 + i, cy + 2 - i, cx + 5 + i, cy + 4 - i, tick);
     }
-    text_at((r.0 + r.2) / 2 + 8, y1, y2, font, if active { LIGHT } else { [0x6a, 0x70, 0x78] }, b"Mark all read", 1);
+    text_at((r.0 + r.2) / 2 + 8, y1, y2, font, if active { LIGHT } else { [0x6a, 0x70, 0x78] }, mark, 1);
     MARK_BUTTON = active.then_some(r);
     // Teletext, left of Mark all read: a black set with yellow letters (user 2026-11-22: "a
     // separate button on the news screen", Ceefax style)
-    let tw = text_width(font, b"Teletext") + 36;
-    let t = (r.0 - 12 - tw, y1, r.0 - 12, y2);
     fill(t.0, t.1, t.2, t.3, [0, 0, 0]);
     for (a, b, c, d) in [(t.0, t.1, t.2, t.1 + 1), (t.0, t.3 - 1, t.2, t.3), (t.0, t.1, t.0 + 1, t.3), (t.2 - 1, t.1, t.2, t.3)] {
         fill(a, b, c, d, [0x5a, 0x5a, 0x10]);
@@ -925,6 +1020,11 @@ pub unsafe fn list_shown() -> bool {
     LIST_SHOWN
 }
 
+/// The news list is on screen, or its Next Unread was drawn already in this frame.
+pub unsafe fn list_now() -> bool {
+    LIST_SHOWN || LIST_SEEN
+}
+
 /// The end of a frame: a full frame without menu rows closes the menus.
 pub unsafe fn frame_end(full_frame: bool) {
     if full_frame {
@@ -951,6 +1051,10 @@ pub unsafe fn pointer(mx: i32, my: i32) -> Option<(i32, i32)> {
         return None;
     }
     let over = |r: &(i32, i32, i32, i32)| (r.0..=r.2).contains(&mx) && (r.1..=r.3).contains(&my);
+    // (the inbox's Respond in the story's header: the game's own button there)
+    if crate::inbox::respond().is_some_and(|r| over(&r.0)) {
+        return None;
+    }
     let to = REMAP.iter().find(|r| over(&r.0)).map(|r| r.1).or_else(|| HIDE.filter(|h| over(&h.0)).map(|h| h.1));
     if trace() && crate::BUTTON_DOWN_NOW() {
         log(&format!("news pointer {mx},{my} -> {to:?} (remaps {:?})", REMAP.iter().map(|r| (r.0, r.1)).collect::<Vec<_>>()));
@@ -1292,7 +1396,31 @@ pub unsafe fn story(head: &[u8], header: (i32, i32, i32, i32), body: (i32, i32, 
     let text_bottom = if card_kinds.contains(&what) { c1 - 8 } else { r1 - 8 };
 
     // (the font's own space is 3 px: "RafaelLosada", "2-1Dutch", night 6 F-4; a quarter line)
-    let space = text_width(lf, b" ").max(4).max(lh / 4);
+    let spacing = |f: u32, lh: i32| text_width(f, b" ").max(4).max(lh / 4);
+    // where the words end in font f (line height lh): a story too long for the inbox's narrow
+    // pane (Cheesecorner's month, user 2026-11-30) steps the font down until it fits
+    let end = |f: u32, lh: i32| {
+        let (pitch, space) = (lh + (lh / 10).max(2), spacing(f, lh));
+        let (mut x, mut y) = (left, lines[0].0 .1 + shift);
+        for (k, w) in words.iter().enumerate() {
+            let ww = text_width(f, &w.text);
+            let item = w.text == b"-" && k > 0 && words[k - 1].line != w.line;
+            if w.para {
+                (x, y) = (left, y + 2 * pitch);
+            } else if x > left && (x + ww > right || item) {
+                (x, y) = (left, y + pitch);
+            }
+            x += ww + space;
+        }
+        y + lh
+    };
+    let height = |f: u32| game::<extern "C" fn(i32) -> i32>(0x5e5cd0)(f as i32).max(1);
+    let (lf, lh) = (0..=3)
+        .map(|by| smaller(lf, by))
+        .map(|f| (f, lh * height(f) / height(lf)))
+        .find(|&(f, h)| end(f, h) <= text_bottom)
+        .unwrap_or((smaller(lf, 3), lh * height(smaller(lf, 3)) / height(lf)));
+    let (pitch, space) = (lh + (lh / 10).max(2), spacing(lf, lh));
     let (mut x, mut y) = (left, lines[0].0 .1 + shift);
     for (k, w) in words.iter().enumerate() {
         let ww = text_width(lf, &w.text);
