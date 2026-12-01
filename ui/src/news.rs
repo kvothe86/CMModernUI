@@ -27,6 +27,9 @@ enum Kind {
     Sacked,
     Injury,
     Ban,
+    /// A warning or reprimand (the coach's Discipline Player, the FA): an exclamation mark, no
+    /// card (user, 2026-12-01).
+    Warning,
     /// A fine (the FA's for a manager's outburst, a club's for a player): a banknote (user,
     /// 2026-11-07: "like a euro bill").
     Fine,
@@ -87,8 +90,8 @@ fn kinds_of_headlines() {
         assert!(kind(h) == Kind::Transfer, "{}", String::from_utf8_lossy(h));
     }
     // a Discipline Player report is no transfer; a sacking has its own kind
-    assert!(kind(b"Kolvar accepts warning") == Kind::Ban);
-    assert!(kind(b"Orsolo accepts reprimand") == Kind::Ban);
+    assert!(kind(b"Kolvar accepts warning") == Kind::Warning);
+    assert!(kind(b"Orsolo accepts reprimand") == Kind::Warning);
     assert!(kind(b"Dunmere sack Tamsen") == Kind::Sacked);
     assert!(kind(b"Brightwick manager sacked") == Kind::Sacked);
     // the user's two from 2026-11-06
@@ -99,7 +102,11 @@ fn kinds_of_headlines() {
     // the user's of 2026-11-07: a fine is money, a complaint discipline
     assert!(kind(b"FA fine Dorking over Manager's outburst") == Kind::Fine);
     assert!(kind(b"Kolvar fined two weeks' wages") == Kind::Fine);
-    assert!(kind(b"FA reaction to complaint about referee") == Kind::Ban);
+    // the coach's Discipline Player (2026-12-01): a fine is the euro, a warning no card
+    assert!(kind(b"Talbot accepts his fine") == Kind::Fine);
+    assert!(kind(b"Talbot accepts his warning") == Kind::Warning);
+    assert!(kind(b"Bywater banned for one match") == Kind::Ban);
+    assert!(kind(b"FA reaction to complaint about referee") == Kind::Warning);
     assert!(kind(b"Finland call up Kolvar") != Kind::Fine);
     assert!(kind(b"Dunmere reach cup final") != Kind::Fine);
     assert!(kind(b"Kolvar in fine form") != Kind::Fine);
@@ -126,10 +133,12 @@ fn kind(head: &[u8]) -> Kind {
     // ("fine" also an adjective: "Kolvar in fine form"; a fine has the FA, "over", wages with it)
     if any(&["youth intake", "youngster", "youth coach's"]) {
         Kind::Youth
-    } else if word(&["fined"]) || (word(&["fine", "fines"]) && word(&["fa", "over", "wages", "for", "club"])) {
+    } else if word(&["fined"]) || (word(&["fine", "fines"]) && word(&["fa", "over", "wages", "for", "club", "accepts", "his", "appeals", "disputes"])) {
         Kind::Fine
-    } else if any(&["banned", "suspen", "sent off", "disciplin", "warning", "reprimand", "outburst", "complaint", "referee", "touchline"]) {
+    } else if any(&["banned", "suspen", "sent off"]) {
         Kind::Ban
+    } else if any(&["disciplin", "warning", "reprimand", "outburst", "complaint", "referee", "touchline"]) {
+        Kind::Warning
     } else if any(&["sacked", "sacks", " sack ", "dismiss", "fired", "relieved of"]) {
         Kind::Sacked
     } else if any(&["facilit"]) || (any(&["board ", "chairman"]) && !any(&["bid", "transfer", "offer", "sign", "loan"])) {
@@ -173,6 +182,7 @@ fn label(k: Kind) -> (&'static [u8], [u8; 3]) {
         Kind::Sacked => (b"CLUB", [0xe0, 0x50, 0x50]),
         Kind::Injury => (b"INJURY", [0xe0, 0x60, 0x58]),
         Kind::Ban => (b"DISCIPLINE", [0xd8, 0x30, 0x30]),
+        Kind::Warning => (b"DISCIPLINE", [0xe8, 0xc0, 0x30]),
         Kind::Fine => (b"FINE", [0x4c, 0xb0, 0x6a]),
         Kind::Scout => (b"SCOUTING", [0x3e, 0xb0, 0xa8]),
         Kind::Contract => (b"CONTRACT", [0x9a, 0x7c, 0xe0]),
@@ -216,14 +226,26 @@ unsafe fn icon(k: Kind, cx: i32, cy: i32, r: i32) {
             fill(cx - a, cy - r, cx + a + 1, cy + r + 1, c);
         }
         Kind::Ban => fill(cx - r * 7 / 10, cy - r, cx + r * 7 / 10, cy + r + 1, c),
+        Kind::Warning => {
+            // a coach's word, no card: an exclamation mark
+            let a = (r / 4).max(1);
+            fill(cx - a, cy - r, cx + a + 1, cy + r * 4 / 10, c);
+            fill(cx - a, cy + r * 7 / 10, cx + a + 1, cy + r + 1, c);
+        }
         Kind::Fine => {
-            // a banknote: a green note, a dark inner frame, a ring in the middle
-            let (w, h) = (r + r / 3, r * 3 / 4);
-            fill(cx - w, cy - h, cx + w + 1, cy + h + 1, c);
-            let f = (r / 5).max(1);
-            fill(cx - w + f, cy - h + f, cx + w + 1 - f, cy - h + 2 * f, darker(c));
-            fill(cx - w + f, cy + h + 1 - 2 * f, cx + w + 1 - f, cy + h + 1 - f, darker(c));
-            circle(cx, cy, (h * 6 / 10).max(2), 1.5, darker(c));
+            // a euro sign (user, 2026-12-01; was a banknote): a C open to the right, two bars
+            let (colour, t) = (rgb565(c), (r as f32 / 3.5).max(1.5));
+            blend(cx - r, cy - r, 2 * r + 1, 2 * r + 1, |col, row| {
+                let (dx, dy) = ((col - r) as f32, (row - r) as f32);
+                let d = (dx * dx + dy * dy).sqrt();
+                let ring = (t / 2.0 + 0.5 - (d - (r as f32 - t / 2.0)).abs()).clamp(0.0, 1.0);
+                let open = dx > 0.0 && dy.abs() < dx * 0.8; // the gap on the right
+                (colour, if open { 0 } else { (ring * 255.0) as u32 })
+            });
+            let b = (r / 6).max(1);
+            for y in [cy - r / 4, cy + r / 4] {
+                fill(cx - r - r / 4, y - b / 2, cx + r / 3, y - b / 2 + b, c);
+            }
         }
         Kind::Transfer => {
             // two arrows: right over left
@@ -401,6 +423,7 @@ unsafe fn inbox_row(left: i32, y1: i32, right: i32, y2: i32, font: u32, unread: 
     }
     let tile = h - 2 * pad;
     let x = left + 20;
+    let mut tiled = false; // the kind's icon already on the tile: no second one by the label
     if crate::cheesecorner::is_his(t) {
         crate::cheesecorner::photo(x, y1 + pad, tile);
     } else if crate::staff::photo(t, x, y1 + pad, tile) {
@@ -414,6 +437,7 @@ unsafe fn inbox_row(left: i32, y1: i32, right: i32, y2: i32, font: u32, unread: 
         let tint = c.map(|v| (v as u32 * 22 / 100 + 0x1c * 78 / 100) as u8);
         rounded(x, y1 + pad, x + tile, y1 + pad + tile, tint, tile / 4);
         icon(kind(t), x + tile / 2, y1 + pad + tile / 2, tile * 30 / 100);
+        tiled = true;
     }
     let tx = x + tile + 14;
     let small = smaller(font, 1);
@@ -430,12 +454,20 @@ unsafe fn inbox_row(left: i32, y1: i32, right: i32, y2: i32, font: u32, unread: 
     }
     let dw = text_width(small, &d);
     text_at(right - 12, y1 + pad, mid, small, if unread { GOLD } else { DIM }, &d, 2);
-    put(tx, y1 + pad, right - 24 - dw, mid, 0x9, font,if unread { WHITE } else { [0xc8, 0xcc, 0xd2] }, &latin1(t));
+    // the headline as large as its half of the row takes, bold while unread (user 2026-12-01, a mockup)
+    let big = crate::teletext::font_for(mid - y1 - pad + 3);
+    let tall = |f: u32| game::<extern "C" fn(i32) -> i32>(FONT_HEIGHT)((f & 0xffff) as i32);
+    let hf = if tall(big) > tall(font) { big } else { font };
+    let ink = if unread { WHITE } else { [0xc8, 0xcc, 0xd2] };
+    put(tx, y1 + pad, right - 24 - dw, mid, 0x9, hf, ink, &latin1(t));
+    if unread {
+        put(tx + 1, y1 + pad, right - 23 - dw, mid, 0x9, hf, ink, &latin1(t));
+    }
     let k = kind(t);
     let r = h * 13 / 100;
-    icon(k, tx + r, mid + (y2 - pad - mid) / 2, r);
+    let lx = if tiled { tx } else { icon(k, tx + r, mid + (y2 - pad - mid) / 2, r); tx + 2 * r + 8 };
     let (name, c) = label(k);
-    text_at(tx + 2 * r + 8, mid, y2 - pad, smaller(font, 2), c, name, 0);
+    text_at(lx, mid, y2 - pad, smaller(font, 2), c, name, 0);
 }
 
 /// The Next Unread button and the filter's label as drawn this frame; the tabs and buttons of
@@ -516,7 +548,7 @@ pub unsafe fn mark_button(full_frame: bool) {
     // the list's column; else Mark all read left of the filter, Teletext left of that
     let (r, t) = if crate::inbox::active() {
         // (Next Unread is on that row, at its right: inbox.rs)
-        let left = crate::inbox::list_left();
+        let left = crate::inbox::buttons_left();
         let t = (left, y1, left + tw, y2);
         ((t.2 + 10, y1, x1 - 10, y2), t)
     } else {

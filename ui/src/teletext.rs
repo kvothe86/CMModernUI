@@ -634,7 +634,14 @@ extern "system" {
 }
 
 /// The largest game font no taller than `h`.
-unsafe fn font_for(h: i32) -> u32 {
+/// Where a page right of the menu bar starts: past the bar picture's own edge column.
+pub(crate) unsafe fn page_left(sw: i32) -> i32 {
+    let edge = |x: i32| pixel_at(x, 3).is_some_and(|p| (0..3).all(|i| (p[i] as i32 - [0x33, 0x38, 0x40][i]).abs() <= 6));
+    (40..bar_end(sw)).find(|&x| edge(x)).map_or(bar_end(sw), |x| x + 1)
+}
+
+/// The largest game font no taller than `h`.
+pub(crate) unsafe fn font_for(h: i32) -> u32 {
     let tall = |n: u32| game::<extern "C" fn(i32) -> i32>(FONT_HEIGHT)(n as i32);
     (1..=7u32).filter(|&n| tall(n) <= h).max_by_key(|&n| tall(n)).map_or(0xffff0001, |n| 0xffff0000 | n)
 }
@@ -677,8 +684,7 @@ pub unsafe fn flip() {
     // (from the menu bar picture's own edge column, `menu_bars`: `bar_end` is where its buttons'
     // click area ends, 30 px further right at 2000 wide, and the game showed in between, user
     // 2026-11-28)
-    let edge = |x: i32| pixel_at(x, 3).is_some_and(|p| (0..3).all(|i| (p[i] as i32 - [0x33, 0x38, 0x40][i]).abs() <= 6));
-    let left = (40..bar_end(sw)).find(|&x| edge(x)).map_or(bar_end(sw), |x| x + 1);
+    let left = page_left(sw);
     // (not [0, 0, 0]: the game's rectangle draws nothing in colour 0, the screen showed through,
     // user 2026-11-28 screenshot)
     // (inside the screen: to sw / sh, one past its edge, the game drew nothing at all, user

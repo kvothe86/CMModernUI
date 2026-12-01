@@ -34,6 +34,18 @@ const BAR: i32 = 20;
 const GAP: i32 = 4;
 /// Next Unread's width, at the right of the second row.
 const NEXT_W: i32 = 85;
+/// A large screen: the filter, Teletext, Mark all read and Next Unread on one row (user
+/// 2026-12-01, a mockup: one row of list more); the filter's label then this wide, Next Unread that.
+fn one_row() -> bool {
+    !small_screen()
+}
+const FILTER_W: i32 = 54;
+const NEXT_W1: i32 = 72;
+
+/// Where Teletext starts on the button row (pixels): past the filter when the row is one.
+pub fn buttons_left() -> i32 {
+    px((left().0 + if one_row() { FILTER_W + GAP } else { 0 }, 0, 0, 0)).0
+}
 
 static mut ACTIVE: bool = false;
 /// The list's top (the game's T) and the story's bottom, as the last build had them.
@@ -116,12 +128,13 @@ extern "thiscall" fn area(this: usize, x1: i32, y1: i32, x2: i32, y2: i32, cols:
             // the list: under the filter row and Teletext / Mark all read (cmui's, `news::mark_button`)
             TOP = y1;
             RESPOND = None;
-            let top = TOP + 2 * (BAR + GAP);
+            let top = TOP + if one_row() { BAR + GAP } else { 2 * (BAR + GAP) };
             rows = list_rows(rows, BOTTOM - top);
             widths = WIDTHS.as_ptr() as usize;
             r = (left().0, top, left().1, BOTTOM);
         } else if (x1, x2) == (0x195, 0x28f) {
-            r = (left().0, TOP, left().1, TOP + BAR); // the filter, the column's width
+            // the filter: the column's width, or its label's on one row
+            r = (left().0, TOP, if one_row() { left().0 + FILTER_W } else { left().1 }, TOP + BAR);
         } else if (x1, x2) == (0x6e, 0x30c) && y2 - y1 == 0x23 {
             r = (right().0, TOP, right().1, TOP + 0x23); // the story's header
         } else if (x1, x2) == (0x6e, 0x30c) && y1 > TOP + 0x78 {
@@ -155,6 +168,7 @@ unsafe fn place_respond(button: bool) -> (i32, i32, i32, i32) {
 /// Next Unread (0x28f..0x30c) at the right of the second row; Respond's text forms in the header.
 unsafe fn moved(x1: i32, y1: i32, x2: i32, y2: i32, button: bool) -> (i32, i32, i32, i32) {
     match (x1, x2) {
+        (0x28f, 0x30c) if one_row() => (left().1 - NEXT_W1, TOP, left().1, TOP + BAR),
         (0x28f, 0x30c) => (left().1 - NEXT_W, TOP + BAR + GAP, left().1, TOP + 2 * BAR + GAP),
         (0x6e, 0xeb) => place_respond(button),
         _ => (x1, y1, x2, y2),

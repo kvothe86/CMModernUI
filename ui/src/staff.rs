@@ -93,8 +93,13 @@ pub unsafe fn client_full_report(mx: i32, my: i32) -> bool {
     if !crate::LABELS.iter().any(|b| b.4 == "full report" && inside(b)) {
         return false;
     }
-    let heads = ["physio's monthly report - ", "youth coach's monthly report - ", "chief scout's monthly report - "];
+    let heads = ["physio's monthly report - ", "youth coach's monthly report - ", "chief scout's monthly report - ", "pete cheesecorner report"];
     let Some(kind) = crate::LABELS.iter().filter_map(|b| heads.iter().position(|h| b.4.starts_with(h)).map(|k| (b.1, k))).max().map(|(_, k)| k) else { return false };
+    // (Pete Cheesecorner's: his paper, `paper.rs`)
+    if kind == 3 {
+        paper::open_client();
+        return true;
+    }
     let Some(club) = crate::human_club_ptr() else { return false };
     let page = finreport::STAFF_PAGES[kind];
     match kind {

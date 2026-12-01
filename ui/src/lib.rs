@@ -57,6 +57,7 @@ mod staff;
 mod natpool;
 mod lineups;
 mod dashboard;
+mod paper;
 
 /// Whether `len` bytes at `addr` are committed, readable memory of this process.
 fn mapped(addr: usize, len: usize) -> bool {
@@ -3310,6 +3311,16 @@ extern "thiscall" fn poll_input(display: usize) -> i16 {
                 return -1;
             }
         }
+        // Pete Cheesecorner's paper (his item's Full Report)
+        if on(NEWS) {
+            if let Some(redraw) = paper::input(mx, my, released) {
+                if redraw {
+                    game::<extern "thiscall" fn(usize, i16, i16, i16, i16) -> i32>(DRAW_SCREEN)(display, -1, -1, -1, -1);
+                }
+                script();
+                return -1;
+            }
+        }
         if on(NEWS) {
             if let Some(redraw) = teletext::input(mx, my, released) {
                 if redraw {
@@ -4652,6 +4663,7 @@ fn flip_hooked(left: i32, top: i32, right: i32, bottom: i32) {
         }
         if on(NEWS) {
             teletext::flip();
+            paper::flip();
         }
         if on(STADIUM) {
             stadium::flip();
@@ -7597,6 +7609,8 @@ unsafe fn host_answer(channel: i16, key: &[u8]) -> Option<Vec<u8>> {
         b')' => finreport::medical_remote(arg(0)),
         b'+' => finreport::youth_remote(arg(0)),
         b'-' => finreport::scouting_remote(arg(0)),
+        // Pete Cheesecorner's paper for a client (a report number, or 0 and its club)
+        b'g' => paper::remote(arg(0) as u32, arg(1)),
         b'*' => Some(teletext::page_text(channel.max(0) as usize, arg(0) as u16, arg(1), arg(2))),
         // a client's stadium: its page, after an order of its own manager's club only
         b'!' => {

@@ -30,15 +30,25 @@ static mut LAST: i32 = 0;
 static mut FILE: String = String::new();
 
 /// His portrait, 64 x 64 RGB (a generated face, cut to a square).
-const PHOTO: &[u8; 64 * 64 * 3] = include_bytes!("cheesecorner.rgb");
+const PHOTO: &[u8] = include_bytes!("cheesecorner.rgb");
 
-/// The portrait in a box of `size` (the news list's badge, the story's crest place).
+/// The portrait in a box of `size` (the news list's badge, the story's crest place, the paper's
+/// column). Square RGB of any side (its length says which); smoothed between pixels, not blocks
+/// (user 2026-12-01: blurry in the paper, 64 px shown at ~280).
 pub unsafe fn photo(x: i32, y: i32, size: i32) {
     let size = size.max(8);
+    let n = ((PHOTO.len() / 3) as f64).sqrt() as i32;
+    let px = |c: i32, r: i32| {
+        let k = ((r.clamp(0, n - 1) * n + c.clamp(0, n - 1)) * 3) as usize;
+        [PHOTO[k] as i32, PHOTO[k + 1] as i32, PHOTO[k + 2] as i32]
+    };
     blend(x, y, size, size, |col, row| {
-        let (c, r) = ((col * 64 / size).clamp(0, 63) as usize, (row * 64 / size).clamp(0, 63) as usize);
-        let p = &PHOTO[(r * 64 + c) * 3..(r * 64 + c) * 3 + 3];
-        (rgb([p[0], p[1], p[2]]), 255)
+        // the pixel centre in the source, 8 bits of fraction
+        let (fx, fy) = (((2 * col + 1) * n * 128 / size - 128).max(0), ((2 * row + 1) * n * 128 / size - 128).max(0));
+        let (c, r, ax, ay) = (fx >> 8, fy >> 8, fx & 255, fy & 255);
+        let (a, b, cc, d) = (px(c, r), px(c + 1, r), px(c, r + 1), px(c + 1, r + 1));
+        let mix = |i: usize| (((a[i] * (256 - ax) + b[i] * ax) * (256 - ay) + (cc[i] * (256 - ax) + d[i] * ax) * ay) >> 16) as u8;
+        (rgb([mix(0), mix(1), mix(2)]), 255)
     });
 }
 
@@ -62,9 +72,23 @@ unsafe fn ours(item: usize) -> Option<u32> {
 unsafe extern "thiscall" fn write_text(item: usize, manager: usize, out: usize, full: i32, flag: i32) -> i32 {
     #[allow(static_mut_refs)]
     // (and the staff's monthly reports, `staff.rs`, the same kind of item)
+    let mut paper_part = None;
     let mine = ours(item).map(|n| {
         load();
-        if full == 0 { TITLE.to_string() } else { REPORTS.iter().find(|r| r.0 == n).map_or_else(|| "The report is lost.".to_string(), |r| r.1.clone()) }
+        let stored = REPORTS.iter().find(|r| r.0 == n).map(|r| r.1.clone());
+        match (full, stored) {
+            (0, _) => TITLE.to_string(),
+            (_, None) => "The report is lost.".to_string(),
+            // (the short story, the paper behind Full Report; a report from before the paper: the whole column)
+            (_, Some(t)) => match t.split_once(SPLIT) {
+                Some((_, p)) => {
+                    let short = p.lines().find_map(|l| l.strip_prefix("S\t")).unwrap_or("").to_string();
+                    paper_part = Some(p.to_string());
+                    short
+                }
+                None => t,
+            },
+        }
     });
     if let (Some(text), true) = (mine.or_else(|| crate::staff::text(item, full != 0)), out != 0) {
         let mut bytes = to_latin1(&text);
@@ -73,6 +97,9 @@ unsafe extern "thiscall" fn write_text(item: usize, manager: usize, out: usize, 
         game::<extern "thiscall" fn(usize, *const u8) -> i32>(TEXT_SET)(out, bytes.as_ptr());
         if full != 0 {
             crate::staff::add_links(item, out); // (a staff report's player names, clickable)
+            if let Some(p) = &paper_part {
+                add_links(&text, p, out);
+            }
         }
         return 1;
     }
@@ -84,6 +111,23 @@ unsafe extern "thiscall" fn action(item: usize, manager: usize, label: *mut u8, 
     // (a staff report: its Full Report button, as the next opposition's scout report)
     if let Some(view) = crate::staff::button(item, manager, label, size, screen) {
         return view;
+    }
+    // his: Full Report, the paper (a report from before the paper: its column only, no table)
+    #[allow(static_mut_refs)]
+    if let Some(n) = ours(item) {
+        load();
+        if REPORTS.iter().any(|r| r.0 == n) {
+            if label as usize == SCREEN_LABEL {
+                SHOWN = n;
+            }
+            if !label.is_null() && size > 12 {
+                std::ptr::copy_nonoverlapping(b"Full Report\0".as_ptr(), label, 12);
+            }
+            if !screen.is_null() {
+                *screen = full_report as usize;
+            }
+            return 1;
+        }
     }
     if ours(item).is_some() || crate::staff::ours(item).is_some() {
         if !label.is_null() {
@@ -460,6 +504,15 @@ fn ordinal(n: usize) -> String {
 /// His words on the month behind (`month` is the new one): the facts read from the game, then
 /// `words`.
 unsafe fn review(club: usize, year: i32, month: i32) -> Option<String> {
+    let (f, paper) = facts(club, year, month)?;
+    let (head, short) = front(&f);
+    // the paper's part after the column (`paper.rs`): headline, the inbox's short story, then the
+    // tables' lines with the game's ids for links
+    Some(format!("{}{SPLIT}H\t{head}\nS\t{short}\nM\t{}\t{}\n{paper}", words(&f), f.league, f.month))
+}
+
+/// The facts of the month, and the paper's data lines (club index, table, golden boot, cups).
+unsafe fn facts(club: usize, year: i32, month: i32) -> Option<(Facts, String)> {
     const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
     let (comp, table) = challenge::league_table(club)?;
     let base = rd::<usize>(CLUB_TABLE);
@@ -472,23 +525,30 @@ unsafe fn review(club: usize, year: i32, month: i32) -> Option<String> {
         seed: (year * 12 + month) as u32 ^ (comp as u32).wrapping_mul(7919),
         ..Default::default()
     };
-    // the two top scorers of the league
-    let mut scorers: Vec<(i32, String, String)> = Vec::new();
+    let index = |c: usize| ((c - base) / CLUB_SIZE) as i32;
+    let people = rd::<usize>(STAFF_TABLE);
+    let mut paper = format!("K\t{}\n", index(club));
+    for (c, v) in &table {
+        paper += &format!("T\t{}\t{}\t{}\n", index(*c), short(*c), v.map(|x| x.to_string()).join("\t"));
+    }
+    // the top scorers of the league (two for his words, five for the paper's golden boot)
+    let mut scorers: Vec<(i32, String, String, usize, usize)> = Vec::new();
     for (c, _) in &table {
         for p in challenge::squad_of(*c) {
             let goals = challenge::season_stat(p, 2, 2) as i32;
             if goals > 0 {
-                scorers.push((goals, latin1(&staff_name(p)).into_owned(), short(*c)));
+                scorers.push((goals, latin1(&staff_name(p)).into_owned(), short(*c), p, *c));
             }
         }
     }
     scorers.sort_by(|a, b| b.0.cmp(&a.0));
-    scorers.truncate(2);
-    f.scorers = scorers;
+    for (g, who, c, p, cp) in scorers.iter().take(5) {
+        paper += &format!("G\t{g}\t{who}\t{}\t{c}\t{}\n", (p - people) / 0x6e, index(*cp));
+    }
+    f.scorers = scorers.into_iter().take(2).map(|x| (x.0, x.1, x.2)).collect();
     // the form (up to five league games) and the cups of the last five weeks
     let (day, today_year) = (rd::<i16>(0xae2c90) as i32, rd::<i16>(0xae2c92) as i32);
     let start = if day >= 70 { (day - 70, today_year) } else { (day + 295, today_year - 1) };
-    let index = |c: usize| ((c - base) / CLUB_SIZE) as i32;
     let mut cups: Vec<(i32, i32, i32, i32, i32, i32)> = Vec::new(); // day, comp, home, away, home goals, away goals
     for (c, _) in &table {
         let results = form::played(index(*c), start, (day, today_year), 12);
@@ -513,12 +573,100 @@ unsafe fn review(club: usize, year: i32, month: i32) -> Option<String> {
     }
     cups.sort();
     let club_at = |i: i32| base + i as usize * CLUB_SIZE;
+    for (_, cup, h, a, hg, ag) in cups.iter().rev().take(8) {
+        paper += &format!("C\t{h}\t{}\t{hg}\t{ag}\t{a}\t{}\t{}\n", short(club_at(*h)), short(club_at(*a)), latin1(&form::comp_name(*cup)).trim());
+    }
     f.cups = cups
         .iter()
         .rev()
         .map(|(_, cup, h, a, hg, ag)| (short(club_at(*h)), *hg, *ag, short(club_at(*a)), latin1(&form::comp_name(*cup)).trim().to_string(), rep(club_at(*h)), rep(club_at(*a))))
         .collect();
-    Some(words(&f))
+    Some((f, paper))
+}
+
+/// The paper's headline and the inbox's short story (user 2026-12-01: the column was too long
+/// for the news screen; the whole of it is in the paper, `paper.rs`).
+fn front(f: &Facts) -> (String, String) {
+    let r = |salt: u32, options: &[&'static str]| pick(f.seed, salt, options).to_string();
+    let n = f.rows.len();
+    let rounds = f.rows.iter().map(|x| x.2[0]).max().unwrap_or(0);
+    let (head, mut short) = if n < 2 || rounds == 0 {
+        (
+            r(40, &["ALL TO PLAY FOR", "THE WAITING GAME", "LET BATTLE COMMENCE"]),
+            r(41, &["No league football yet in the {league}. Pete Cheesecorner sizes up the {n} clubs before a ball is kicked.", "Pre-season in the {league}: {n} clubs, {n} plans. Pete Cheesecorner trusts none of them."])
+                .replace("{league}", &f.league)
+                .replace("{n}", &n.to_string()),
+        )
+    } else {
+        let (a, b) = (&f.rows[0], &f.rows[1]);
+        let gap = a.2[6] - b.2[6];
+        let head = match gap {
+            7.. if rounds >= 6 => r(42, &["{1} OUT OF SIGHT", "LONELY AT THE TOP FOR {1}", "{1} RUNNING AWAY WITH IT"]),
+            3.. => r(43, &["{1} SET THE PACE", "{1} IN CONTROL", "CATCH {1} IF YOU CAN"]),
+            1.. => r(44, &["{1} CLING ON", "{2} BREATHING DOWN {1}'S NECK", "{1} HANG ON BY A THREAD"]),
+            _ => r(45, &["NECK AND NECK", "NOTHING IN IT AT THE TOP", "{1} AND {2} LOCKED TOGETHER"]),
+        };
+        let lead = if gap > 0 {
+            format!("{} lead the {} on {} points after {}, {gap} clear of {}.", a.0, f.league, a.2[6], f.month, b.0)
+        } else {
+            format!("{} and {} share top spot in the {} on {} points after {}.", a.0, b.0, f.league, a.2[6], f.month)
+        };
+        (head.replace("{1}", &a.0.to_uppercase()).replace("{2}", &b.0.to_uppercase()), lead)
+    };
+    if let Some((goals, who, club)) = f.scorers.first().filter(|_| rounds > 0) {
+        short += &format!(" {who} ({club}) tops the scorers with {goals}.");
+    }
+    short += " ";
+    short += &r(46, &[
+        "Pete Cheesecorner's full verdict, the table and the cups are in The Terrace Times.",
+        "Read Pete Cheesecorner's whole column, with the table and the scorers, in The Terrace Times.",
+        "The rest, in Pete Cheesecorner's own words, is in The Terrace Times.",
+    ]);
+    (head, short.replace(" with 1.", " with 1 goal.").replace(" 1 points", " 1 point"))
+}
+
+/// Where his column ends and the paper's lines start in a stored report.
+pub const SPLIT: char = '\x1e';
+
+/// A stored report: number n (0: the newest of `club`'s), as text, for the paper (host).
+#[allow(static_mut_refs)]
+pub unsafe fn stored(n: u32, club: usize) -> Option<String> {
+    load();
+    let base = rd::<usize>(CLUB_TABLE);
+    let k = format!("K\t{}\n", club.wrapping_sub(base) / CLUB_SIZE);
+    REPORTS.iter().rev().find(|r| if n == 0 { r.1.contains(&k) } else { r.0 == n }).map(|r| r.1.clone())
+}
+
+/// The report the news screen shows now (its Full Report button asked with the screen's label).
+static mut SHOWN: u32 = 0;
+const SCREEN_LABEL: usize = 0xde1f64;
+const ADD_LINK: usize = 0x4ae8a0; // Text::add_link(this, phrase, kind, target), thiscall ret 0xc
+const STAFF_LINK: i32 = 0x7d7;
+
+/// The Full Report button's handler: the paper (single player, host; a client opens its own,
+/// `staff::client_full_report`).
+unsafe extern "C" fn full_report(_a: usize, _b: usize) {
+    if !remote::CLIENT && remote::network_game() && rd::<i16>(SCREEN_MANAGER + 0x382a) > 0 {
+        return;
+    }
+    if let Some(t) = stored(SHOWN, 0) {
+        paper::show(&t);
+    }
+}
+
+/// The scorers the short story names: links on the news screen, as a staff report's.
+unsafe fn add_links(text: &str, report: &str, out: usize) {
+    let (base, count) = (rd::<usize>(STAFF_TABLE), rd::<i32>(STAFF_COUNT));
+    for l in report.lines().filter_map(|l| l.strip_prefix("G\t")) {
+        let v: Vec<&str> = l.split('\t').collect();
+        let Some(id) = v.get(2).and_then(|x| x.parse::<i32>().ok()) else { continue };
+        let staff = base + id.max(0) as usize * 0x6e;
+        if text.contains(v[1]) && (0..count).contains(&id) && readable(staff, 0x6e) {
+            let mut phrase = to_latin1(v[1]);
+            phrase.push(0);
+            game::<extern "thiscall" fn(usize, *const u8, i32, usize) -> i32>(ADD_LINK)(out, phrase.as_ptr(), STAFF_LINK, staff);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -571,6 +719,9 @@ mod tests {
         // before the first round: no table talk
         let pre = Facts { rows: vec![row("A", 1, 0, 0, 0, 0), row("B", 1, 0, 0, 0, 0)], best_form: None, worst_form: None, scorers: Vec::new(), cups: Vec::new(), ..league(1) };
         assert!(!words(&pre).contains("points from"));
+        let (head, short) = front(&league(4));
+        assert!(head.contains("MINNOWS") && short.contains("Minnows lead the Test League on 28 points") && short.contains("A Striker (Minnows)"), "{head} / {short}");
+        assert!(!front(&pre).1.contains("points after"));
         assert_eq!((ordinal(1), ordinal(2), ordinal(13), ordinal(22)), ("1st".into(), "2nd".into(), "13th".into(), "22nd".into()));
     }
 }
