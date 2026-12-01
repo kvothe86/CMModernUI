@@ -485,6 +485,7 @@ pub static mut PENDING_MARK: Option<i16> = None;
 pub unsafe fn note_text(x1: i32, y1: i32, x2: i32, y2: i32, flags: u32, font: u32, t: &[u8]) {
     if t == b"Next Unread" {
         LIST_SEEN = true;
+        NEWS_NODE = crate::LAST_NODE;
         NEXT_UNREAD = Some(((x1, y1, x2, y2), font));
         NEXT_ACTIVE = flags & 0x20 == 0;
     } else if t == b"Filter :" {
@@ -1068,14 +1069,23 @@ unsafe fn redraw_after_menu() {
 /// its contract's "2.6.32" lost its year (user 2026-11-22).
 static mut LIST_SEEN: bool = false;
 static mut LIST_SHOWN: bool = false;
+/// The screen node (the game's current screen) the news list was last drawn on: the news holds
+/// only while that screen is the current one. (A live match redraws in parts, no whole frame
+/// cleared LIST_SHOWN, and the score bar's "Dunmere" was taken for the story's title "Dunmere
+/// Reserves win": the news card over the match, user 2026-12-01.)
+static mut NEWS_NODE: usize = usize::MAX;
+
+unsafe fn news_screen() -> bool {
+    crate::LAST_NODE == NEWS_NODE && !crate::MATCH
+}
 
 pub unsafe fn list_shown() -> bool {
-    LIST_SHOWN
+    LIST_SHOWN && news_screen()
 }
 
 /// The news list is on screen, or its Next Unread was drawn already in this frame.
 pub unsafe fn list_now() -> bool {
-    LIST_SHOWN || LIST_SEEN
+    (LIST_SHOWN || LIST_SEEN) && news_screen()
 }
 
 /// The end of a frame: a full frame without menu rows closes the menus.
