@@ -383,6 +383,8 @@ pub unsafe fn row(x1: i32, y1: i32, _x2: i32, y2: i32, font: u32, colour: u32, t
     if d.1 != y1 || x1 <= d.2 || t.is_empty() || y2 - y1 > 40 {
         return false;
     }
+    // where the game's list rows end: the story column is right of it (`inbox::in_story`)
+    crate::inbox::LIST_RIGHT = crate::inbox::LIST_RIGHT.max(_x2);
     // (this process's own palette slots, not the host's: night 8 audit)
     let (unread_c, read_c) = ((UNREAD_COLOUR as *const u16).read_unaligned(), (READ_COLOUR as *const u16).read_unaligned());
     let unread = unread_c != read_c && colour as u16 == unread_c;
@@ -421,22 +423,24 @@ unsafe fn inbox_row(left: i32, y1: i32, right: i32, y2: i32, font: u32, unread: 
     if unread {
         dot(left + 9, y1 + h / 2, (h / 12).max(3), GOLD);
     }
-    let tile = h - 2 * pad;
+    // (the badge nearly the row's height, user 2026-12-01: "a big badge")
+    let tile = h - 2 * (h / 20);
     let x = left + 20;
+    let pad_badge = h / 20;
     let mut tiled = false; // the kind's icon already on the tile: no second one by the label
     if crate::cheesecorner::is_his(t) {
-        crate::cheesecorner::photo(x, y1 + pad, tile);
-    } else if crate::staff::photo(t, x, y1 + pad, tile) {
+        crate::cheesecorner::photo(x, y1 + pad_badge, tile);
+    } else if crate::staff::photo(t, x, y1 + pad_badge, tile) {
         // (a staff member's monthly report: his portrait)
     } else if let Some(key) = row_crest(t) {
-        draw_crest(&key, x, y1 + pad, tile);
+        draw_crest(&key, x, y1 + pad_badge, tile);
     } else {
         // no crest (a player's name, the board): the kind's icon on a tile of its colour, as a
         // mail client's avatar (the user: a bare dot was boring, 2026-11-30)
         let c = label(kind(t)).1;
         let tint = c.map(|v| (v as u32 * 22 / 100 + 0x1c * 78 / 100) as u8);
-        rounded(x, y1 + pad, x + tile, y1 + pad + tile, tint, tile / 4);
-        icon(kind(t), x + tile / 2, y1 + pad + tile / 2, tile * 30 / 100);
+        rounded(x, y1 + pad_badge, x + tile, y1 + pad_badge + tile, tint, tile / 4);
+        icon(kind(t), x + tile / 2, y1 + pad_badge + tile / 2, tile * 30 / 100);
         tiled = true;
     }
     let tx = x + tile + 14;
@@ -457,11 +461,14 @@ unsafe fn inbox_row(left: i32, y1: i32, right: i32, y2: i32, font: u32, unread: 
     // the headline as large as its half of the row takes, bold while unread (user 2026-12-01, a mockup)
     // (one size up, no more: a font picked by its height came out far too large, over the
     // category line, user 2026-12-01 screenshot)
-    let hf = if font & 0xffff < 7 { font + 1 } else { font };
+    // (one size for every row, the game's own: a larger one was shrunk to fit on the long
+    // headlines and the list came in two sizes, user 2026-12-01 "rather a fit-all font and a big
+    // badge"; a headline too long is cut, never shrunk)
     let ink = if unread { WHITE } else { [0xc8, 0xcc, 0xd2] };
-    put(tx, y1 + pad, right - 24 - dw, mid, 0x9, hf, ink, &latin1(t));
+    let line = clip_text(font, t, right - 26 - dw - tx);
+    text_at(tx, y1 + pad, mid, font, ink, &line, 0);
     if unread {
-        put(tx + 1, y1 + pad, right - 23 - dw, mid, 0x9, hf, ink, &latin1(t));
+        text_at(tx + 1, y1 + pad, mid, font, ink, &line, 0);
     }
     let k = kind(t);
     let r = h * 13 / 100;
@@ -485,7 +492,13 @@ pub static mut PENDING_MARK: Option<i16> = None;
 pub unsafe fn note_text(x1: i32, y1: i32, x2: i32, y2: i32, flags: u32, font: u32, t: &[u8]) {
     if t == b"Next Unread" {
         LIST_SEEN = true;
-        NEWS_NODE = crate::LAST_NODE;
+        // the news list drawn: not the match screen any more (MATCH is cleared on a whole frame,
+        // which a background picture pack never gives: after a match every story lost its card,
+        // user 2026-12-01); drawn again so the story's title gets its card
+        if crate::MATCH {
+            crate::MATCH = false;
+            crate::REDRAW = true;
+        }
         NEXT_UNREAD = Some(((x1, y1, x2, y2), font));
         NEXT_ACTIVE = flags & 0x20 == 0;
     } else if t == b"Filter :" {
@@ -1069,14 +1082,12 @@ unsafe fn redraw_after_menu() {
 /// its contract's "2.6.32" lost its year (user 2026-11-22).
 static mut LIST_SEEN: bool = false;
 static mut LIST_SHOWN: bool = false;
-/// The screen node (the game's current screen) the news list was last drawn on: the news holds
-/// only while that screen is the current one. (A live match redraws in parts, no whole frame
-/// cleared LIST_SHOWN, and the score bar's "Dunmere" was taken for the story's title "Dunmere
-/// Reserves win": the news card over the match, user 2026-12-01.)
-static mut NEWS_NODE: usize = usize::MAX;
-
+/// Not the match screen. (A live match redraws in parts, no whole frame cleared LIST_SHOWN, and
+/// the score bar's club name was taken for the story's title: the news card over the match, user
+/// 2026-12-01. The screen node did not do: a story clicked builds the screen anew, a new node, and
+/// its title comes before Next Unread, so every cut title lost its card.)
 unsafe fn news_screen() -> bool {
-    crate::LAST_NODE == NEWS_NODE && !crate::MATCH
+    !crate::MATCH
 }
 
 pub unsafe fn list_shown() -> bool {

@@ -51,6 +51,8 @@ pub fn buttons_left() -> i32 {
 }
 
 static mut ACTIVE: bool = false;
+/// The right end of the game's news list rows (pixels, the largest seen: `news::row`).
+pub static mut LIST_RIGHT: i32 = 0;
 /// The list's top (the game's T) and the story's bottom, as the last build had them.
 static mut TOP: i32 = 126;
 static mut BOTTOM: i32 = 501;
@@ -92,7 +94,13 @@ pub fn list_left() -> i32 {
 
 /// Whether a text at x (pixels) is in the story column of the news screen.
 pub unsafe fn in_story(x: i32) -> bool {
-    ACTIVE && news::list_now() && x >= px((right().0, 0, 0, 0)).0 - 2
+    // Right of where the game's own list rows end, as the game's layout had it with "below the
+    // selected row" (`y1 > SELECTED_ROW.0`): measured, not worked out from the 800 grid, which is
+    // off on the user's screen (the game drew "Dunmere Reserves win" from x 785, px() put the
+    // story column at 798, the list's rows end at 717: trace 2026-12-01). Before any row is
+    // seen: the list column's right edge from the grid.
+    let edge = if LIST_RIGHT > 0 { LIST_RIGHT } else { px((left().1, 0, 0, 0)).0 };
+    ACTIVE && news::list_now() && x > edge
 }
 
 /// The news' Respond on screen now: its box in pixels, its label, whether it is a button.

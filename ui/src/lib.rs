@@ -1735,11 +1735,18 @@ fn text_box_hooked(x1: i32, y1: i32, x2: i32, y2: i32, flags: u32, mut font: u32
             }
             // (the inbox's story column is narrower: the game cuts a long title, "... for van den")
             #[allow(static_mut_refs)]
-            // (a cut title keeps most of the title and stands under the screen's header: a match
-            // screen's "Dunmere" in its score bar was taken for "Dunmere Reserves win", its name
-            // gone and the story's card drawn over the match, user 2026-12-01)
-            let cut = t.len() >= 8 && t.len() * 2 >= SELECTED_ROW.2.len() && y1 >= screen().1 / 6;
+            // (a cut title stands under the screen's header: a match screen's "Dunmere" in its score
+            // bar was taken for "Dunmere Reserves win", its name gone and the story's card drawn over
+            // the match, user 2026-12-01; the game cuts "Chief scout's monthly report - ..." to
+            // "Chief scout's monthly", so no rule on its length)
+            let cut = t.len() >= 8 && y1 >= screen().1 / 6;
             let story_title = t == SELECTED_ROW.2.as_slice() || (inbox::in_story(x1) && cut && SELECTED_ROW.2.starts_with(t));
+            // (cmui.trace: why a large text in the story column is or is not the story's title)
+            #[allow(static_mut_refs)]
+            if trace() && on(NEWS) && y2 - y1 > sy(40) && SELECTED_ROW.2.starts_with(t) && !t.is_empty() {
+                log(&format!("story-title {:?}: title {story_title} in_story {} list_now {} match {} cut {cut}", latin1(t), inbox::in_story(x1), news::list_now(), MATCH));
+                log(&format!("story-title x1 {x1} list_right {}", inbox::LIST_RIGHT));
+            }
             #[allow(static_mut_refs)]
             if on(NEWS) && !t.is_empty() && story_title && y2 - y1 > sy(40) && (y1 > SELECTED_ROW.0 || inbox::in_story(x1)) {
                 STORY = Some((LAST_DARK, SELECTED_ROW.2.clone(), SELECTED_ROW.1.clone(), font, Vec::new()));
