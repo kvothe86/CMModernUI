@@ -62,3 +62,4 @@ changing code. Add a row in the same step as every fix.
 | `..\scout_stars.md`, `..\assistant_pick.md` | design and facts for those two features |
 | `..\helper_*.md` | static exe findings (addresses, record offsets): `helper_search` (search View popup), `helper_squad` (squad View popup), `helper_match` (match stats, opening a club), `helper_live` (in-match player data), `helper_stats` (season stats Av R / Tck / Drb) |
 | `..\proof\INDEX.md` (local only, not in the public repo) | proof shots per resolution |
+| [FUTURE_RUST_REWRITE.md](FUTURE_RUST_REWRITE.md) | saved for later: the rust-anything tool (github.com/erkamyaman/rust-anything) for a possible Rust rewrite |
