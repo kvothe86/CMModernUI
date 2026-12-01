@@ -67,7 +67,7 @@ unsafe fn compute(record: usize) -> Vec<Vec<i32>> {
 
 /// The game files a World Cup group (2002: the eighth) under stage 255 with the knockout rounds:
 /// its rounds share their teams (three or more) and never repeat a pairing. They move to a free
-/// stage (returned with the rounds), lettered last (the dashboard's fix, 2026-12-01). A fixture:
+/// stage (returned with the rounds), lettered first (the game numbers it Group 1). A fixture:
 /// (key, stage, round, home, away).
 fn stage_255_group(raw: &[(i32, u8, u8, i32, i32)]) -> (u8, Vec<u8>) {
     let spare = (0..255u8).rev().find(|s| !raw.iter().any(|m| m.1 == *s)).unwrap_or(254);
@@ -114,7 +114,10 @@ fn compute_groups(ms: &[(i32, u8, i32, i32)], spare: u8, any_moved: bool) -> Vec
     // three weeks)
     groups.retain(|g| g.2.len() >= 3);
     // ponytail: the game's group order guessed as stage, first match, lowest club index; right only once checked in the game
-    groups.sort_by_key(|g| (g.0 == spare && any_moved, g.0, g.1, g.2[0]));
+    // (the stage 255 group is the game's first: the Dutch Cup's AFC 34 group is Group 1, so
+    // Roermond's stage 11 is Group 13 as its story says; the 2002 World Cup's is Group A,
+    // Denmark's)
+    groups.sort_by_key(|g| (!(g.0 == spare && any_moved), g.0, g.1, g.2[0]));
     groups.into_iter().map(|g| g.2).collect()
 }
 
@@ -153,6 +156,11 @@ unsafe fn tall(f: u32) -> i32 {
     game::<extern "C" fn(i32) -> i32>(0x5e5cd0)((f & 0xffff) as i32)
 }
 
+/// A club's short name (its long one when it has none).
+unsafe fn short_name(club: usize) -> Vec<u8> {
+    Some(game_text(club + 0x38, 26)).filter(|s| !s.is_empty()).unwrap_or_else(|| game_text(club + 4, 51))
+}
+
 /// A grid's height: `n` groups of up to `teams` in `cols` columns, rows `rh`, headers `hh`, gap `g`.
 fn height(n: usize, teams: usize, cols: i32, rh: i32, hh: i32, g: i32) -> i32 {
     let rows = (n as i32 + cols - 1) / cols;
@@ -161,19 +169,24 @@ fn height(n: usize, teams: usize, cols: i32, rh: i32, hh: i32, g: i32) -> i32 {
 
 /// The groups in a grid in `r`: a card a group (its name, then its clubs with their crests), the
 /// reader's club and its group in gold. Each club's row goes into `hits`.
-unsafe fn grid(r: Rect, gs: &[(String, Vec<usize>)], cols: i32, rh: i32, font: u32, head: u32, g: i32, hits: &mut Vec<(Rect, usize)>) {
+unsafe fn grid(r: Rect, gs: &[(String, Vec<usize>)], cols: i32, rh: i32, fonts: &[u32], head: u32, g: i32, hits: &mut Vec<(Rect, usize)>) {
     let own = human_club_ptr().unwrap_or(0);
     let teams = gs.iter().map(|g| g.1.len()).max().unwrap_or(0) as i32;
     let hh = tall(head) + 8;
     let cw = (r.2 - r.0 - g * (cols - 1)) / cols;
     let ch = hh + teams * rh + g / 2;
+    // one font for every name: the largest the longest name fits in (user 2026-12-01: a font a
+    // name was a mess of sizes)
+    let pad = (cw / 20).clamp(4, 10);
+    let room = cw - 2 * pad - 2 - rh * 70 / 100 - 6;
+    let names: Vec<Vec<u8>> = gs.iter().flat_map(|g| g.1.iter()).map(|&c| short_name(c)).collect();
+    let font = fonts.iter().copied().find(|&f| names.iter().all(|n| text_width(f, n) <= room)).unwrap_or(F1);
     let (mx, my) = (*(MOUSE_X as *const i32), *(MOUSE_Y as *const i32));
     for (k, (name, clubs)) in gs.iter().enumerate() {
         let (c, w) = (k as i32 % cols, k as i32 / cols);
         let (x, y) = (r.0 + c * (cw + g), r.1 + w * (ch + g));
         let mine = clubs.contains(&own);
         stadium::gradient((x, y, x + cw, y + ch), CARD, CARD_LOW, if mine { EDGE_OWN } else { EDGE }, 6);
-        let pad = (cw / 20).clamp(4, 10);
         text_at(x + pad, y + 2, y + hh, head, GOLD, &to_latin1(&name.to_uppercase()), 0);
         fill(x + pad, y + hh, x + cw - pad, y + hh, EDGE);
         let crest = rh * 70 / 100;
@@ -188,14 +201,11 @@ unsafe fn grid(r: Rect, gs: &[(String, Vec<usize>)], cols: i32, rh: i32, font: u
             if club == own {
                 fill(x + 2, ya + 3, x + 4, yb - 3, GOLD);
             }
-            let long = game_text(club + 4, 51);
-            let short = Some(game_text(club + 0x38, 26)).filter(|s| !s.is_empty()).unwrap_or_else(|| long.clone());
             let mut tx = x + pad + 2;
-            if draw_crest(&long, tx, (ya + yb - crest) / 2, crest) {
+            if draw_crest(&game_text(club + 4, 51), tx, (ya + yb - crest) / 2, crest) {
                 tx += crest + 6;
             }
-            let f = stadium::fit(&[font, F1], &short, x + cw - pad - tx);
-            text_at(tx, ya, yb, f, if club == own { GOLD } else if lit { WHITE } else { LIGHT }, &short, 0);
+            text_at(tx, ya, yb, font, if club == own { GOLD } else if lit { WHITE } else { LIGHT }, &short_name(club), 0);
         }
     }
 }
@@ -214,7 +224,7 @@ pub unsafe fn inline(r: Rect, gs: &[(String, Vec<usize>)], font: u32, small: u32
         let rh = tall(f) + 8;
         if height(gs.len(), teams, cols, rh, hh, g) <= r.3 - r.1 {
             let mut hits = Vec::new();
-            grid(r, gs, cols, rh, f, small, g, &mut hits);
+            grid(r, gs, cols, rh, &[f, small, F1], small, g, &mut hits);
             return true;
         }
     }
@@ -272,14 +282,14 @@ pub unsafe fn flip() {
         // the biggest rows that fit, in as few columns as will do
         let g = m * 2;
         let hh = tall(small) + 10;
-        let fit = (8..=40).rev().step_by(2).find_map(|px| {
-            let f = teletext::font_for(px);
-            let rh = tall(f) + px / 2 + 4;
-            (gs.len().min(4) as i32..=12).find(|&c| height(gs.len(), most, c, rh, hh, g) <= area.3 - area.1 && (area.2 - area.0) / c >= 150).map(|c| (c, rh, f))
+        let fit = (8..=(sh / 36).max(8)).rev().step_by(2).find_map(|px| {
+            let rh = tall(teletext::font_for(px)) + px / 2 + 4;
+            (gs.len().min(4) as i32..=12).find(|&c| height(gs.len(), most, c, rh, hh, g) <= area.3 - area.1 && (area.2 - area.0) / c >= 150).map(|c| (c, rh, px))
         });
         // ponytail: past 12 columns of the smallest rows the last groups are cut; no cup that big seen
-        let (cols, rh, f) = fit.unwrap_or((12, tall(F1) + 6, F1));
-        grid(area, &gs, cols, rh, f, small, g, &mut hits);
+        let (cols, rh, px) = fit.unwrap_or((12, tall(F1) + 6, 8));
+        let fonts: Vec<u32> = (8..=px).rev().map(|p| teletext::font_for(p)).collect();
+        grid(area, &gs, cols, rh, &fonts, small, g, &mut hits);
     }
     HITS = hits;
 }
@@ -365,8 +375,8 @@ mod tests {
         let ms: Vec<(i32, u8, i32, i32)> = raw.iter().map(|m| (m.0, if m.1 == 255 && moved.contains(&m.2) { spare } else { m.1 }, m.3, m.4)).collect();
         let gs = compute_groups(&ms, spare, true);
         assert_eq!(gs.len(), 8);
-        assert_eq!(gs[0], vec![0, 1, 2, 3]);
-        assert_eq!(gs[7], vec![28, 29, 30, 31]);
+        assert_eq!(gs[0], vec![28, 29, 30, 31]);
+        assert_eq!(gs[1], vec![0, 1, 2, 3]);
     }
 
     #[test]
