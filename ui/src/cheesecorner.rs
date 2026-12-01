@@ -251,6 +251,87 @@ pub fn pick<'a>(seed: u32, salt: u32, options: &[&'a str]) -> &'a str {
     options[h as usize % options.len()]
 }
 
+/// Every club has played its league games, twice against each other (34 in a league of 18): the
+/// season is over. (A league that plays more rounds or splits counts as over only past that.)
+fn season_over(f: &Facts) -> bool {
+    let n = f.rows.len() as i32;
+    n >= 4 && f.rows.iter().all(|x| x.2[0] >= 2 * (n - 1) && x.2[0] == f.rows[0].2[0])
+}
+
+/// His look back at a finished season: the champions, the runners-up and third, who finished
+/// bottom, the golden boot, the cups of the month, the reader's own club, a summer sign-off.
+fn season_review(f: &Facts, mut s: String) -> String {
+    let r = |salt: u32, options: &[&'static str]| pick(f.seed, salt, options).to_string();
+    let fill = |s: String, pairs: &[(&str, String)]| pairs.iter().fold(s, |s, (k, v)| s.replace(k, v));
+    let n = f.rows.len();
+    let name = |i: usize| f.rows[i].0.clone();
+    let (a, b) = (&f.rows[0], &f.rows[1]);
+    let gap = a.2[6] - b.2[6];
+    let pairs = [("{1}", name(0)), ("{2}", name(1)), ("{3}", name(2)), ("{p}", a.2[6].to_string()), ("{g}", a.2[0].to_string()), ("{gap}", gap.to_string())];
+    let top = match gap {
+        3.. => r(50, &[
+            "{1} are the champions. {p} points from {g} games, {gap} clear of {2}. Nobody can argue with that.",
+            "The title is {1}'s: {p} points, {gap} more than {2}. Over a whole season, the best side won it.",
+            "Champions: {1}. {p} points, with {2} {gap} behind them and {3} third. A deserved title.",
+        ]),
+        1.. => r(51, &[
+            "{1} are champions by {gap} from {2}. It went to the wire, and {1} held their nerve.",
+            "{1} take the title with {p} points, {gap} ahead of {2}. That close, every point in August mattered.",
+        ]),
+        _ => r(52, &[
+            "{1} take the title from {2} on goal difference, both on {p} points. It does not get closer than that.",
+            "Level on {p} points, and {1} are champions on goals. Hard luck on {2}, who will be sick of the sight of that table.",
+        ]),
+    };
+    s += "\n\n";
+    s += &fill(top, &pairs);
+    if f.rows.iter().filter(|x| x.1 > a.1).count() >= 5 {
+        s += " ";
+        s += &fill(r(53, &["Nobody had {1} as champions in August. Me included.", "{1} were nobody's pick at the start. They are everybody's champions now."]), &pairs);
+    }
+    let (last, prev) = (&f.rows[n - 1], &f.rows[n - 2]);
+    s += "\n\n";
+    s += &fill(
+        r(54, &[
+            "At the other end {l} finish bottom with {lp} points, {p2} just above them on {pp}. A long summer awaits.",
+            "{l} end the season last, {lp} points. {p2} ({pp}) were not much better. Both have thinking to do.",
+        ]),
+        &[("{l}", name(n - 1)), ("{lp}", last.2[6].to_string()), ("{p2}", name(n - 2)), ("{pp}", prev.2[6].to_string())],
+    );
+    if let Some((goals, who, club)) = f.scorers.first() {
+        let shared = f.scorers.get(1).filter(|x| x.0 == *goals);
+        s += "\n\n";
+        s += &match shared {
+            Some((_, w2, c2)) => format!("The golden boot is shared: {who} of {club} and {w2} of {c2}, {goals} goals each."),
+            None => fill(r(55, &["The golden boot goes to {who} of {c}, {n} goals.", "{who} of {c} finishes the season as top scorer, {n} goals. Expect bids."]), &[("{who}", who.clone()), ("{c}", club.clone()), ("{n}", goals.to_string())]),
+        };
+    }
+    if !f.cups.is_empty() {
+        s += "\n\n";
+        s += "And in the cups:";
+        for (h, hg, ag, a, cup, _, _) in f.cups.iter().take(6) {
+            s += &format!("\n- {h} {hg}-{ag} {a} ({cup})");
+        }
+    }
+    if let Some(i) = f.own {
+        let pairs = [("{c}", name(i)), ("{pos}", ordinal(i + 1))];
+        let line = if i == 0 {
+            r(56, &["And {c} are champions. I told them to stay steady. I take nothing back, and I tip my hat.", "{c}, champions. I will admit it: I did not see it coming."])
+        } else if i < 3 {
+            r(57, &["{c} finish {pos}. A season to remember.", "{pos} for {c}. Not quite, but close enough to dream about next season."])
+        } else if i + 3 >= n {
+            r(58, &["{c} finish {pos}. The summer will be spent asking why.", "{pos} for {c}. That will need putting right."])
+        } else {
+            r(59, &["{c} finish {pos}. Neither here nor there; next season will tell us more.", "{pos} for {c}: a season of steady work, little more."])
+        };
+        s += "\n\n";
+        s += &fill(line, &pairs);
+    }
+    s += "\n\n";
+    s += &r(60, &["That was the season. Enjoy the summer. Pete Cheesecorner", "Season over. I will be back when the fixtures are out. Pete Cheesecorner"]);
+    s.replace(" 1 points", " 1 point").replace(" 1 goals", " 1 goal").replace("by 1 from", "by a point from").replace(", 1 goals each", ", 1 goal each")
+}
+
 /// His report from the facts: an opening, the top (a runaway leader, a tight race, a surprise, a
 /// big name in trouble), the bottom (no win yet, cut adrift), the scorers (a race, a goal a game),
 /// the form (perfect, in free fall), the cups (a giant killed), now and then a word on the
@@ -269,6 +350,10 @@ fn words(f: &Facts) -> String {
         ]),
         &[("{league}", f.league.clone()), ("{month}", f.month.to_string())],
     );
+    // the season over: a look back, not ahead (user 2026-12-01)
+    if season_over(f) {
+        return season_review(f, s);
+    }
     let n = f.rows.len();
     let rounds = f.rows.iter().map(|x| x.2[0]).max().unwrap_or(0);
     let name = |i: usize| f.rows[i].0.clone();
@@ -590,7 +675,14 @@ fn front(f: &Facts) -> (String, String) {
     let r = |salt: u32, options: &[&'static str]| pick(f.seed, salt, options).to_string();
     let n = f.rows.len();
     let rounds = f.rows.iter().map(|x| x.2[0]).max().unwrap_or(0);
-    let (head, mut short) = if n < 2 || rounds == 0 {
+    let (head, mut short) = if season_over(f) {
+        // (the season over: the champions, user 2026-12-01)
+        let (a, b) = (&f.rows[0], &f.rows[1]);
+        let head = r(47, &["{1} ARE CHAMPIONS", "{1} CROWNED CHAMPIONS", "TITLE GOES TO {1}"]).replace("{1}", &a.0.to_uppercase());
+        let gap = a.2[6] - b.2[6];
+        let lead = if gap > 0 { format!("{} are champions of the {} with {} points, {gap} ahead of {}.", a.0, f.league, a.2[6], b.0) } else { format!("{} are champions of the {} on goal difference from {}, both on {} points.", a.0, f.league, b.0, a.2[6]) };
+        (head, lead)
+    } else if n < 2 || rounds == 0 {
         (
             r(40, &["ALL TO PLAY FOR", "THE WAITING GAME", "LET BATTLE COMMENCE"]),
             r(41, &["No league football yet in the {league}. Pete Cheesecorner sizes up the {n} clubs before a ball is kicked.", "Pre-season in the {league}: {n} clubs, {n} plans. Pete Cheesecorner trusts none of them."])
@@ -614,7 +706,7 @@ fn front(f: &Facts) -> (String, String) {
         (head.replace("{1}", &a.0.to_uppercase()).replace("{2}", &b.0.to_uppercase()), lead)
     };
     if let Some((goals, who, club)) = f.scorers.first().filter(|_| rounds > 0) {
-        short += &format!(" {who} ({club}) tops the scorers with {goals}.");
+        short += &if season_over(f) { format!(" {who} ({club}) wins the golden boot with {goals}.") } else { format!(" {who} ({club}) tops the scorers with {goals}.") };
     }
     short += " ";
     short += &r(46, &[
@@ -719,6 +811,17 @@ mod tests {
         // before the first round: no table talk
         let pre = Facts { rows: vec![row("A", 1, 0, 0, 0, 0), row("B", 1, 0, 0, 0, 0)], best_form: None, worst_form: None, scorers: Vec::new(), cups: Vec::new(), ..league(1) };
         assert!(!words(&pre).contains("points from"));
+        // the season over (each club 2 x 7 games in a league of 8): champions, no "out of sight"
+        let done = Facts { rows: league(4).rows.into_iter().map(|mut x| { x.2[0] = 14; x }).collect(), ..league(4) };
+        assert!(season_over(&done) && !season_over(&league(4)));
+        for k in 0..12 {
+            let s = words(&Facts { seed: k, ..Facts { rows: done.rows.clone(), scorers: done.scorers.clone(), ..league(k) } });
+            assert!(s.contains("Minnows") && (s.contains("champion") || s.contains("title")) && s.contains("Rock Bottom"), "{s}");
+            for ahead in ["out of sight", "will take something", "transfer window", "Same time next month"] {
+                assert!(!s.contains(ahead), "{ahead} in:\n{s}");
+            }
+        }
+        assert!(front(&done).0.contains("MINNOWS") && front(&done).1.contains("champions of the Test League") && front(&done).1.contains("golden boot"));
         let (head, short) = front(&league(4));
         assert!(head.contains("MINNOWS") && short.contains("Minnows lead the Test League on 28 points") && short.contains("A Striker (Minnows)"), "{head} / {short}");
         assert!(!front(&pre).1.contains("points after"));

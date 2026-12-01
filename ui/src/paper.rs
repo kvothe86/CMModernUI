@@ -273,7 +273,8 @@ pub unsafe fn flip() {
     fill(lx0, ly, lx1, ly + 1, GREY);
     ly += m / 3;
     // his photo, big, with the byline and a pull quote beside it (user: "his face prominent")
-    let ps = ((lx1 - lx0) * 26 / 100).min((sh - ly) * 38 / 100).max(48);
+    // (at its own 64 x 64, pixel for pixel: scaled up it was soft, user 2026-12-01)
+    let ps = 64;
     fill(lx0, ly, lx0 + ps + 6, ly + ps + 6, INK);
     cheesecorner::photo(lx0 + 3, ly + 3, ps);
     let bx = lx0 + ps + 6 + m / 2;
@@ -287,13 +288,13 @@ pub unsafe fn flip() {
     if !quote.is_empty() && !quote.starts_with('-') {
         fill(bx, by, bx + m, by + 3, RED);
         by += 8;
-        let fit = ((ly + ps - by) / (tall(mid) + 2)).max(1) as usize;
+        let fit = 3; // (beside a 64 px photo: up to three lines, the column starts under the lower)
         for l in wrap(mid, &format!("\"{}\"", quote.trim_end_matches('.')), lx1 - bx).iter().take(fit) {
             bold(bx, by, mid, INK, l, 0);
             by += tall(mid) + 2;
         }
     }
-    let top = ly + ps + 6 + m / 2;
+    let top = (ly + ps + 6).max(by) + m / 2;
     // the column in two rows of text, in the largest font that fits
     let gap = m;
     let colw = (lx1 - lx0 - gap) / 2;
