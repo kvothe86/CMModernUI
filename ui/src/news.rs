@@ -455,9 +455,9 @@ unsafe fn inbox_row(left: i32, y1: i32, right: i32, y2: i32, font: u32, unread: 
     let dw = text_width(small, &d);
     text_at(right - 12, y1 + pad, mid, small, if unread { GOLD } else { DIM }, &d, 2);
     // the headline as large as its half of the row takes, bold while unread (user 2026-12-01, a mockup)
-    let big = crate::teletext::font_for(mid - y1 - pad + 3);
-    let tall = |f: u32| game::<extern "C" fn(i32) -> i32>(FONT_HEIGHT)((f & 0xffff) as i32);
-    let hf = if tall(big) > tall(font) { big } else { font };
+    // (one size up, no more: a font picked by its height came out far too large, over the
+    // category line, user 2026-12-01 screenshot)
+    let hf = if font & 0xffff < 7 { font + 1 } else { font };
     let ink = if unread { WHITE } else { [0xc8, 0xcc, 0xd2] };
     put(tx, y1 + pad, right - 24 - dw, mid, 0x9, hf, ink, &latin1(t));
     if unread {
@@ -535,8 +535,18 @@ pub unsafe fn mark_button(full_frame: bool) {
     // (the inbox on a small screen: the three buttons share the list's column, a font down and a
     // shorter Mark all read; their words ran out of the buttons at 800x600)
     let tight = crate::inbox::active() && small_screen();
-    let font = if tight { smaller(font, 1) } else { font };
+    let mut font = if tight { smaller(font, 1) } else { font };
     let mark: &[u8] = if tight { b"All read" } else { b"Mark all read" };
+    // the inbox's one row (inbox.rs): a font in which Teletext, Mark all read and Next Unread fit
+    // their boxes, "Filter :" drawn in its own (the words ran over the boxes and over Mark all
+    // read's edge, which its click looks for: not clickable, user 2026-12-01 screenshot)
+    if crate::inbox::active() && crate::inbox::one_row() {
+        let room = x1 - 10 - crate::inbox::buttons_left();
+        let fits = |f: u32| text_width(f, b"Next Unread") + 12 <= x2 - x1 && text_width(f, b"Teletext") + 36 + 10 + text_width(f, mark) + 34 <= room;
+        while !fits(font) && font & 0xffff > 1 {
+            font = smaller(font, 1);
+        }
+    }
     // Next Unread flat like Mark all read (dim when the game disables it: flags bit 0x20)
     fill(x1, y1, x2, y2, if NEXT_ACTIVE { CHIP } else { [0x22, 0x25, 0x2a] });
     for (a, b, c, d) in [(x1, y1, x2, y1 + 1), (x1, y2 - 1, x2, y2), (x1, y1, x1 + 1, y2), (x2 - 1, y1, x2, y2)] {
@@ -583,6 +593,17 @@ pub unsafe fn mark_button(full_frame: bool) {
     }
     text_at((t.0 + t.2) / 2, y1, y2, font, [0xff, 0xff, 0x00], b"Teletext", 1);
     TELETEXT_BUTTON = Some(t);
+    // the inbox's one row: the filter's box, cmui's, from the list's left (where the game drew its
+    // dates) to Teletext, "Filter :" in its middle (the game's own box is next to nothing,
+    // inbox.rs; a box worked out from the grid did not line up, user 2026-12-01)
+    if crate::inbox::active() && crate::inbox::one_row() {
+        let fl = if crate::DATE_X.0 > 0 && crate::DATE_X.0 < t.0 { crate::DATE_X.0 } else { crate::inbox::list_left() };
+        if t.0 - 10 > fl {
+            fill(fl, y1, t.0 - 10, y2, [0x16, 0x18, 0x1c]);
+            let f = (0..4).map(|k| smaller(font, k)).find(|&f| text_width(f, b"Filter :") + 8 <= t.0 - 10 - fl).unwrap_or(smaller(font, 3));
+            text_at((fl + t.0 - 10) / 2, y1, y2, f, LIGHT, b"Filter :", 1);
+        }
+    }
 }
 
 /// The button `r` is on screen now: its one-pixel edge (`edge`) at the middle of its left and top

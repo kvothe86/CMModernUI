@@ -36,8 +36,11 @@ const GAP: i32 = 4;
 const NEXT_W: i32 = 85;
 /// A large screen: the filter, Teletext, Mark all read and Next Unread on one row (user
 /// 2026-12-01, a mockup: one row of list more); the filter's label then this wide, Next Unread that.
-fn one_row() -> bool {
-    !small_screen()
+/// (off again, user 2026-12-01: the filter is a field to type in, and on one row it lost its
+/// room; the label, the buttons and the field fought over the row in three tries. The two rows of
+/// before, the field full width on the first.)
+pub(crate) fn one_row() -> bool {
+    false
 }
 const FILTER_W: i32 = 54;
 const NEXT_W1: i32 = 72;
@@ -134,7 +137,8 @@ extern "thiscall" fn area(this: usize, x1: i32, y1: i32, x2: i32, y2: i32, cols:
             r = (left().0, top, left().1, BOTTOM);
         } else if (x1, x2) == (0x195, 0x28f) {
             // the filter: the column's width, or its label's on one row
-            r = (left().0, TOP, if one_row() { left().0 + FILTER_W } else { left().1 }, TOP + BAR);
+            // (one row: next to nothing, its dark box gone; the label is cmui's, before Teletext)
+            r = (left().0, TOP, if one_row() { left().0 + 2 } else { left().1 }, TOP + BAR);
         } else if (x1, x2) == (0x6e, 0x30c) && y2 - y1 == 0x23 {
             r = (right().0, TOP, right().1, TOP + 0x23); // the story's header
         } else if (x1, x2) == (0x6e, 0x30c) && y1 > TOP + 0x78 {

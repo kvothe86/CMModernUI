@@ -749,6 +749,8 @@ const SELECTED: [u8; 3] = [0x4c, 0x42, 0x24];
 static mut LAST_DARK: (i32, i32, i32, i32) = (0, 0, 0, 0);
 /// The last news date cell: box, text, font.
 static mut NEWS_DATE: Option<(i32, i32, i32, i32, Vec<u8>, u32)> = None;
+/// The news list's date column as the game drew this year's dates (x1, x2): the list's own left.
+pub(crate) static mut DATE_X: (i32, i32) = (i32::MIN, 0);
 /// The selected news row: y, date, headline.
 static mut SELECTED_ROW: (i32, Vec<u8>, Vec<u8>) = (i32::MIN, Vec::new(), Vec::new());
 /// The story on the news screen this frame: header box, headline, date, font, story text.
@@ -1669,6 +1671,11 @@ fn text_box_hooked(x1: i32, y1: i32, x2: i32, y2: i32, flags: u32, mut font: u32
             let size = (x2 - x1, y2 - y1);
             // the season stats table: flat headers, values coloured by column, Av R as a pill
             let t = s.trim_ascii();
+            // the inbox's one row: "Filter :" is cmui's (`news::mark_button`), the game's stood
+            // right of its narrow box (user 2026-12-01 screenshot)
+            if t == b"Filter :" && on(NEWS) && inbox::active() && inbox::one_row() {
+                return;
+            }
             note_live_out(y1, t);
             // (a dropdown's rows start with five spaces: "Passing" or "Form" there is no profile's)
             let dropdown = s.starts_with(b"     ");
@@ -1705,7 +1712,14 @@ fn text_box_hooked(x1: i32, y1: i32, x2: i32, y2: i32, flags: u32, mut font: u32
             }
             // (an item of an earlier year is dated "31.12.28", no weekday or time: only on the news
             // screen, where Players Out's "1.7.28" never is; user's shot 2026-11-07)
-            if on(NEWS) && (is_news_date(t) || (dotted_date(t) && news::list_shown())) {
+            // (or in the inbox's date column, where this year's dates were drawn: after a scroll the
+            // last whole frame had no Next Unread, and the old year's rows fell back to the game's
+            // look, user 2026-12-01; the column from the game's own boxes, not worked out)
+            if on(NEWS) && is_news_date(t) {
+                DATE_X = (x1, x2);
+            }
+            let date_column = inbox::active() && (x1 - DATE_X.0).abs() <= 4 && (x2 - DATE_X.1).abs() <= 4;
+            if on(NEWS) && (is_news_date(t) || (dotted_date(t) && (news::list_shown() || date_column))) {
                 let small = smaller(font, 2); // (also on a first draw, before any stats table)
                 NEWS_DATE = Some((x1, y1, x2, y2, t.to_vec(), small));
                 fill(x1, y1, x2 + 1, y2, AREA);
