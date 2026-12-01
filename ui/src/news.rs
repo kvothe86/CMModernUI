@@ -1519,6 +1519,18 @@ pub unsafe fn story(head: &[u8], header: (i32, i32, i32, i32), body: (i32, i32, 
         x += ww + space;
     }
 
+    // a cup's draw: its groups under the text when they fit, else Full Draw (`draw.rs`)
+    let mut full_draw = None;
+    if draw::is_draw(head) {
+        if let Some(l) = links.iter().find(|l| l.kind == 0x7d0) {
+            let numbered = words.windows(2).any(|w| w[0].text == b"Group" && w[1].text.first().is_some_and(u8::is_ascii_digit));
+            let gs = draw::groups(l.object, numbered);
+            if !draw::inline((left, y + lh + pitch, right, r1 - 8), &gs, lf, small) {
+                full_draw = Some((l.object, numbered));
+            }
+        }
+    }
+
     // the links in the order of the text, each object once
     let mut order: Vec<usize> = (0..links.len()).collect();
     order.sort_by_key(|&i| (links[i].words.map_or(usize::MAX, |w| w.0), links[i].rect.1, links[i].rect.0));
@@ -1636,6 +1648,10 @@ pub unsafe fn story(head: &[u8], header: (i32, i32, i32, i32), body: (i32, i32, 
     };
     NEWS_LINK = None;
     assistant::SCOUT_CHIP = None;
+    draw::CHIP = None;
+    if let Some((record, numbered)) = full_draw {
+        x = draw::button(x + 6, r1, r2, small, record, numbered).2 + 8;
+    }
     // the scout's report on a club: its own screen (`assistant::scout_for`)
     if let Some(name) = head.strip_suffix(b" scouting completed").filter(|_| on(SCOUT_SCREEN)) {
         if let Some((club, r)) = club_named(name).and_then(|c| Some((c, chip(name, b"Full scout report", &mut x)?))) {

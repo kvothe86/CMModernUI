@@ -1238,7 +1238,7 @@ unsafe fn button_rect() -> Option<(i32, i32, i32, i32, u32)> {
 /// One of cmui's own pages is over the screen: the Finances tab is still the game's under it, and
 /// the button stood on CM Challenge's page (user 2026-11-22).
 pub(crate) fn covered() -> bool {
-    challenge::page_open() || coach::page_open() || season::page_open() || natpool::page_open() || teletext::page_open() || stadium::page_open() || dashboard::page_open() || paper::page_open()
+    challenge::page_open() || coach::page_open() || season::page_open() || natpool::page_open() || teletext::page_open() || stadium::page_open() || dashboard::page_open() || paper::page_open() || draw::page_open()
 }
 
 /// The flip pass: the button while the money views show, the report while it is open.

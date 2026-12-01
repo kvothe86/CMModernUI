@@ -784,8 +784,38 @@ fn cup_shape(ms: &[Cm]) -> (Vec<(String, Vec<(String, Vec<i32>)>)>, Vec<Rnd>) {
         t.dedup();
         t
     };
+    // the game files one World Cup group (2002: the eighth, rounds 0..2) under stage 255 with the
+    // knockout rounds: stage 255 rounds that share their teams (three or more) and never repeat a
+    // pairing are that group, moved to a free stage number and lettered last
+    let mut spare = None;
+    if let (Some(free), Some(ko)) = ((0..255u8).rev().find(|s| !stages.contains_key(s)), stages.get(&255)) {
+        let mut by_teams: BTreeMap<Vec<i32>, Vec<u8>> = BTreeMap::new();
+        for (rd, ix) in ko {
+            by_teams.entry(teams_of(ix)).or_default().push(*rd);
+        }
+        let moved: Vec<u8> = by_teams
+            .into_iter()
+            .filter(|(t, rds)| {
+                let mut pairs: Vec<(i32, i32)> = rds.iter().flat_map(|r| &ko[r]).map(|&i| (ms[i].home.min(ms[i].away), ms[i].home.max(ms[i].away))).collect();
+                let n = pairs.len();
+                pairs.sort();
+                pairs.dedup();
+                t.len() >= 3 && rds.len() >= 2 && pairs.len() == n
+            })
+            .flat_map(|(_, rds)| rds)
+            .collect();
+        if !moved.is_empty() {
+            let ko = stages.get_mut(&255).unwrap();
+            let group: BTreeMap<u8, Vec<usize>> = moved.iter().map(|rd| (*rd, ko.remove(rd).unwrap())).collect();
+            if ko.is_empty() {
+                stages.remove(&255);
+            }
+            stages.insert(free, group);
+            spare = Some(free);
+        }
+    }
     let first_key = |ix: &[usize]| ix.iter().map(|&i| ms[i].key).min().unwrap_or(0);
-    let is_table = |st: u8, rounds: &BTreeMap<u8, Vec<usize>>| {
+    let is_table =|st: u8, rounds: &BTreeMap<u8, Vec<usize>>| {
         let n: Vec<usize> = rounds.values().map(|r| teams_of(r).len()).collect();
         st != 255 && n.len() >= 2 && n[0] >= 3 && n.iter().all(|&x| x == n[0])
     };
@@ -818,6 +848,9 @@ fn cup_shape(ms: &[Cm]) -> (Vec<(String, Vec<(String, Vec<i32>)>)>, Vec<Rnd>) {
             Some(p) if key - p.0 <= 21 => p.1.push((st, g)),
             _ => phases.push((key, vec![(st, g)])),
         }
+    }
+    for p in &mut phases {
+        p.1.sort_by_key(|g| Some(g.0) == spare); // (stable: the others keep their order)
     }
     let many = phases.len() > 1;
     let phase_name = |k: usize, groups: &[(u8, Vec<i32>)]| {
@@ -2083,6 +2116,40 @@ mod tests {
         let (g, r) = cup_shape(&lp);
         assert_eq!((g[0].0.as_str(), g[0].1.len(), g[0].1[0].1.len()), ("League phase", 1, 36));
         assert_eq!(r[0].short, "MD1");
+    }
+
+    /// The 2002 World Cup as the game files it (fixtures_2002.tmp): groups A..G in stages 0..6,
+    /// group H in stage 255 rounds 0..2 (a day before group A), the round of 16 in stage 7, then
+    /// the quarter-finals to the final in stage 255.
+    #[test]
+    fn cup_shape_group_in_stage_255() {
+        let mut ms = Vec::new();
+        let mut m = |key: i32, stage: u8, round: u8, home: i32, away: i32| ms.push(Cm { key, day: key, year: 2002, ed: 2002, stage, round, home, away, score: None });
+        for g in 0..8u8 {
+            let (st, t) = (if g == 7 { 255 } else { g }, g as i32 * 4);
+            for (rd, pairs) in [[(0, 1), (2, 3)], [(0, 2), (1, 3)], [(0, 3), (1, 2)]].iter().enumerate() {
+                for &(a, b) in pairs {
+                    m(163 + rd as i32 * 6 + g as i32 / 2 - if g == 7 { 4 } else { 0 }, st, rd as u8, t + a, t + b);
+                }
+            }
+        }
+        for k in 0..8 {
+            m(179 + k / 2, 7, 0, k * 4, k * 4 + 5);
+        }
+        for (rd, t) in [(3u8, 8), (4, 4), (5, 2), (6, 2)] {
+            for k in 0..t / 2 {
+                m(185 + rd as i32 * 3, 255, rd, k * 2 + if rd == 5 { 100 } else { 0 }, k * 2 + 1);
+            }
+        }
+        let (groups, rounds) = cup_shape(&ms);
+        assert_eq!(groups.len(), 1);
+        let letters: Vec<(&str, Vec<i32>)> = groups[0].1.iter().map(|g| (g.0.as_str(), g.1.clone())).collect();
+        assert_eq!(letters.len(), 8);
+        assert_eq!(letters[7], ("Group H", vec![28, 29, 30, 31]));
+        assert_eq!(letters[0], ("Group A", vec![0, 1, 2, 3]));
+        let names: Vec<&str> = rounds.iter().map(|r| r.short.as_str()).collect();
+        assert_eq!(names, ["MD1", "MD2", "MD3", "R16", "QF", "SF", "3rd", "F"]);
+        assert_eq!(rounds[0].ix.len(), 16); // a matchday has all eight groups' matches
     }
 
     #[test]

@@ -58,6 +58,7 @@ mod natpool;
 mod lineups;
 mod dashboard;
 mod paper;
+mod draw;
 
 /// Whether `len` bytes at `addr` are committed, readable memory of this process.
 fn mapped(addr: usize, len: usize) -> bool {
@@ -3336,6 +3337,16 @@ extern "thiscall" fn poll_input(display: usize) -> i16 {
                 return -1;
             }
         }
+        // a cup draw story's Full Draw page (`draw.rs`)
+        if on(NEWS) {
+            if let Some(redraw) = draw::input(mx, my, released) {
+                if redraw {
+                    game::<extern "thiscall" fn(usize, i16, i16, i16, i16) -> i32>(DRAW_SCREEN)(display, -1, -1, -1, -1);
+                }
+                script();
+                return -1;
+            }
+        }
         // Pete Cheesecorner's paper (his item's Full Report)
         if on(NEWS) {
             if let Some(redraw) = paper::input(mx, my, released) {
@@ -4567,6 +4578,7 @@ fn flip_hooked(left: i32, top: i32, right: i32, bottom: i32) {
         if STORY.is_none() && FULL_FRAME {
             NEWS_LINK = None; // a screen without a story
             assistant::SCOUT_CHIP = None;
+            draw::CHIP = None;
             news::clear();
         }
         if let Some((rect, head, date, font, body)) = STORY.take() {
@@ -4689,6 +4701,7 @@ fn flip_hooked(left: i32, top: i32, right: i32, bottom: i32) {
         if on(NEWS) {
             teletext::flip();
             paper::flip();
+            draw::flip();
         }
         if on(STADIUM) {
             stadium::flip();
@@ -7582,6 +7595,8 @@ unsafe fn host_answer(channel: i16, key: &[u8]) -> Option<Vec<u8>> {
         b'G' => staff_by_row_name(&key[1..]).map(le),
         // a client's dashboard (the screen's parameter 0: a club or a competition)
         b'd' => dashboard::remote(arg(0)),
+        // a cup draw story's groups (`draw.rs`)
+        b'w' => draw::remote(arg(0)),
         // a story's crest from its links (empty: none)
         b'Y' => {
             let text = &key[1..];
