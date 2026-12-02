@@ -164,7 +164,7 @@ fn kind(head: &[u8]) -> Kind {
         Kind::Transfer
     } else if any(&["rumour", "linked", "mark on", "media", "speculat", "claims", "press", "tipped", "backs", "warns", "insists", "says"]) {
         Kind::Media
-    } else if any(&["award", "player of", "manager of", "team of", "golden", "of the month", "of the year"]) {
+    } else if any(&["award", "player of", "manager of", "team of", "golden", "of the month", "of the year", "prize"]) {
         Kind::Award
     } else if any(&[" v ", " win", " draw", " lose", "beat", "defeat", "result", "match", "victory", "thrash", "cup", "league", "fixture", "goal", "title", "promot", "relegat"]) {
         Kind::Match
@@ -472,7 +472,11 @@ unsafe fn inbox_row(left: i32, y1: i32, right: i32, y2: i32, font: u32, unread: 
     }
     let k = kind(t);
     let r = h * 13 / 100;
-    let lx = if tiled { tx } else { icon(k, tx + r, mid + (y2 - pad - mid) / 2, r); tx + 2 * r + 8 };
+    // (every row its glyph, also one whose tile is the kind's picture: the labels stood in two
+    // lines, AWARD / CLUB out of line with the rest, night 14)
+    let _ = tiled;
+    icon(k, tx + r, mid + (y2 - pad - mid) / 2, r);
+    let lx = tx + 2 * r + 8;
     let (name, c) = label(k);
     text_at(lx, mid, y2 - pad, smaller(font, 2), c, name, 0);
 }

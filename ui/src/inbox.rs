@@ -171,7 +171,9 @@ extern "thiscall" fn item(this: usize, flags: u32, x1: i32, y1: i32, x2: i32, y2
 
 /// Respond's box at the story header's top right (grid units), its words from the game's buffer.
 unsafe fn place_respond(button: bool) -> (i32, i32, i32, i32) {
-    let r = (right().1 - 150, TOP + 8, right().1 - 12, TOP + 27);
+    // (on the date's row, right: on the headline's row it left a long headline ("Cambridge Utd
+    // offer you the position of manager") a third of the others' size, night 14)
+    let r = if small_screen() { (right().1 - 150, TOP + 8, right().1 - 12, TOP + 27) } else { (right().1 - 150, TOP + 17, right().1 - 12, TOP + 31) };
     let label: Vec<u8> = std::ffi::CStr::from_ptr(LABEL as *const i8).to_bytes().iter().copied().take(40).collect();
     RESPOND = Some((r, label, button));
     r

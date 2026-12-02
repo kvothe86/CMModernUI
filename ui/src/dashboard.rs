@@ -1789,6 +1789,19 @@ unsafe fn bars(body: Rect, lines: &[&Vec<String>], fonts: &Fonts, m: i32) {
     }
 }
 
+/// A cell's text as it fits in `width`: cut with ".." when even the smallest font is too wide.
+unsafe fn cut(font: u32, t: &[u8], width: i32) -> Vec<u8> {
+    if text_width(font, t) <= width {
+        return t.to_vec();
+    }
+    let mut s = clip_text(font, t, width - text_width(font, b".."));
+    while s.last() == Some(&b' ') {
+        s.pop();
+    }
+    s.extend_from_slice(b"..");
+    s
+}
+
 /// A table: its head in small capitals, rows with lines between, the last column at the right;
 /// `g:X` keeps the rows of group `!X` (`g:` all). As many rows as fit; a row with a link is lit
 /// under the mouse and opens it.
@@ -1821,6 +1834,10 @@ unsafe fn table(body: Rect, lines: &[&Vec<String>], fonts: &Fonts, m: i32, filte
             cells.chain([text_width(fonts.small, &to_latin1(&field(head, k).to_uppercase()))]).max().unwrap_or(0) + m * 2
         })
         .collect();
+    // (the result column as wide as its pill: the competition ran under it, night 14)
+    if rows.iter().any(|r| field(r, cols).as_bytes().get(1) == Some(&b' ')) {
+        widths[cols - 1] = widths[cols - 1].max(text_width(fonts.body, b"10-10") + m * 2);
+    }
     let spare = body.2 - body.0 - widths.iter().sum::<i32>();
     let wide = (0..cols).max_by_key(|&k| widths[k]).unwrap_or(0);
     widths[wide] += spare;
@@ -1867,7 +1884,8 @@ unsafe fn table(body: Rect, lines: &[&Vec<String>], fonts: &Fonts, m: i32, filte
                 }
                 let tx = x + crest + 8;
                 let t = to_latin1(text);
-                text_at(tx, ya, yb, stadium::fit(&[fonts.body, F1], &t, x + widths[k] - tx - m), if lit { WHITE } else { LIGHT }, &t, 0);
+                let f = stadium::fit(&[fonts.body, F1], &t, x + widths[k] - tx - m);
+                text_at(tx, ya, yb, f, if lit { WHITE } else { LIGHT }, &cut(f, &t, x + widths[k] - tx - m), 0);
             } else {
                 let b = c.as_bytes();
                 let result = b.len() > 2 && matches!(b[0], b'W' | b'D' | b'L') && b[1] == b' ';
@@ -1881,7 +1899,8 @@ unsafe fn table(body: Rect, lines: &[&Vec<String>], fonts: &Fonts, m: i32, filte
                 } else if last {
                     text_at(body.2, ya, yb, fonts.head, WHITE, &t, 2);
                 } else {
-                    text_at(x, ya, yb, stadium::fit(&[fonts.body, F1], &t, widths[k] - m), LIGHT, &t, 0);
+                    let f = stadium::fit(&[fonts.body, F1], &t, widths[k] - m);
+                    text_at(x, ya, yb, f, LIGHT, &cut(f, &t, widths[k] - m), 0);
                 }
             }
         }

@@ -55,6 +55,7 @@ enum Spot {
 // a request number, players to put on the Short List first); the ticks come with it.
 /// Client: the key whose answer is awaited (empty: none), the request count, its Short List.
 static mut KEY: Vec<u8> = Vec::new();
+static mut BACK_HOVER: bool = false;
 static mut ASKS: u32 = 0;
 static mut LISTED: Vec<usize> = Vec::new();
 
@@ -349,12 +350,13 @@ pub unsafe fn draw() {
     // (user 2026-11-13 polish: at 1680 rounded, a 20 px margin; the click rect is this one)
     let edge = if small_screen() { my } else { 20 };
     let back = (if small_screen() { m } else { m.max(20) }, sh - edge - sh / 18, sw - edge, sh - edge);
+    let bc = if !small_screen() && BACK_HOVER { [0x3a, 0x5a, 0x86] } else { [0x2c, 0x46, 0x6a] };
     if small_screen() {
-        fill(back.0, back.1, back.2, back.3, [0x2c, 0x46, 0x6a]);
+        fill(back.0, back.1, back.2, back.3, bc);
     } else {
-        rounded(back.0, back.1, back.2, back.3, [0x2c, 0x46, 0x6a], 6);
+        rounded(back.0, back.1, back.2, back.3, bc, 6);
     }
-    text_at((back.0 + back.2) / 2, back.1, back.3, f3, white, b"Back", 1);
+    text_at((back.0 + back.2) / 2, back.1, back.3, f3, WHITE, b"Back", 1);
     SPOTS.push((back, Spot::Back));
 }
 
@@ -376,8 +378,11 @@ pub unsafe fn input(mx: i32, my: i32, released: bool) -> Option<bool> {
     *(assistant::RIGHT_CLICK as *mut u32) = 0;
     // (a client's list on its way: drawn again when something came)
     let came = remote::CLIENT && !KEY.is_empty() && (std::mem::take(&mut remote::ARRIVED) | remote::hold_over());
+    // (Back lights up under the mouse, at 1680 only)
+    let over_back = !small_screen() && SPOTS.iter().any(|s| matches!(s.1, Spot::Back) && (s.0 .0..=s.0 .2).contains(&mx) && (s.0 .1..=s.0 .3).contains(&my));
+    let hover_changed = std::mem::replace(&mut BACK_HOVER, over_back) != over_back;
     if !released {
-        return Some(came);
+        return Some(came || hover_changed);
     }
     let Some(&(_, spot)) = SPOTS.iter().find(|s| (s.0 .0..=s.0 .2).contains(&mx) && (s.0 .1..=s.0 .3).contains(&my)) else { return Some(false) };
     match spot {

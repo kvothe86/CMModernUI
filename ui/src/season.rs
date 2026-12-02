@@ -479,7 +479,9 @@ unsafe fn draw() {
     if small_screen() {
         fill(x1, y1, x2, y2, AREA);
     } else {
-        rounded(x1, y1, x2, y2, AREA, 8); // (user 2026-11-13 polish: rounded card)
+        // (a colour of its own, not AREA nor a let-through grey (565): the background picture
+        // showed through the card, night 14)
+        rounded(x1, y1, x2, y2, [0x20, 0x23, 0x28], 8); // (user 2026-11-13 polish: rounded card)
     }
     let m = cw / 30;
     let (f1, f2, f3, f5) = (0xffff0001u32, 0xffff0002u32, 0xffff0003u32, 0xffff0005u32);
@@ -516,7 +518,7 @@ unsafe fn draw() {
         if small_screen() {
             fill(tx, top, tx + tw, top + th, [0x24, 0x28, 0x30]);
         } else {
-            rounded(tx, top, tx + tw, top + th, [0x24, 0x28, 0x30], 6);
+            rounded(tx, top, tx + tw, top + th, [0x2a, 0x2f, 0x37], 6);
         }
         text_at(tx + 14, top + 6, top + 6 + th / 5, f1, muted, label.as_bytes(), 0);
         text_at(tx + 14, top + th / 5 + 4, top + th * 7 / 10, f5, white, big, 0);
@@ -644,20 +646,20 @@ unsafe fn draw() {
     }
     // Back, and Save image left of it
     let b = back_rect();
-    let (bc, sc) = (if HOVER { [0x3a, 0x5a, 0x86] } else { [0x2c, 0x46, 0x6a] }, if SAVE_HOVER { [0x3a, 0x5a, 0x86] } else { [0x24, 0x28, 0x30] });
+    let (bc, sc) = (if HOVER { [0x3a, 0x5a, 0x86] } else { [0x2c, 0x46, 0x6a] }, if SAVE_HOVER { [0x3a, 0x5a, 0x86] } else { [0x3a, 0x40, 0x4a] });
     if small_screen() {
         fill(b.0, b.1, b.2, b.3, bc);
     } else {
         rounded(b.0, b.1, b.2, b.3, bc, 6); // (user 2026-11-13 polish)
     }
-    text_at((b.0 + b.2) / 2, b.1, b.3, f3, white, b"Back", 1);
+    text_at((b.0 + b.2) / 2, b.1, b.3, f3, WHITE, b"Back", 1);
     let sv = save_rect();
     if small_screen() {
         fill(sv.0, sv.1, sv.2, sv.3, sc);
     } else {
         rounded(sv.0, sv.1, sv.2, sv.3, sc, 6);
     }
-    text_at((sv.0 + sv.2) / 2, sv.1, sv.3, f3, white, b"Save image", 1);
+    text_at((sv.0 + sv.2) / 2, sv.1, sv.3, f3, WHITE, b"Save image", 1);
     if let Some((note, at)) = SAVED.as_ref().filter(|s| s.1.elapsed().as_secs() < 6) {
         let _ = at;
         text_at(sv.0 - 12, sv.1, sv.3, f2, GOLD, &to_latin1(note), 2);

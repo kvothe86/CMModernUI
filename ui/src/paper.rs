@@ -162,7 +162,10 @@ unsafe fn wrap(font: u32, text: &str, width: i32) -> Vec<Vec<u8>> {
 }
 
 unsafe fn tall(f: u32) -> i32 {
-    game::<extern "C" fn(i32) -> i32>(FONT_HEIGHT)((f & 0xffff) as i32)
+    // (the game's measure is short of what these fonts draw at 1680: the table's rows ran into
+    // each other, night 14)
+    let h = game::<extern "C" fn(i32) -> i32>(FONT_HEIGHT)((f & 0xffff) as i32);
+    if small_screen() { h } else { h * 13 / 10 }
 }
 
 /// Text twice, one pixel apart: the paper's bold.
@@ -342,7 +345,8 @@ pub unsafe fn flip() {
     let rh = tall(small) + 2;
     let col = |pct: i32| sx0 + (x1 - sx0) * pct / 100;
     section(&mut sy, "THE TABLE");
-    let room_rows = ((sh - m - sy) * 55 / 100 / rh - 1).max(6) as usize;
+    // (70 %: at 55 a 24-club league lost four rows with half the column empty, night 14)
+    let room_rows = ((sh - m - sy) * 70 / 100 / rh - 1).max(6) as usize;
     let shown: Vec<usize> = if p.table.len() <= room_rows {
         (0..p.table.len()).collect()
     } else {
@@ -371,7 +375,7 @@ pub unsafe fn flip() {
         }
         // (right-aligned, a gap before the club: "10TOP", user 2026-12-01)
         text_at(col(8), sy, sy + rh, small, INK, (i + 1).to_string().as_bytes(), 2);
-        let name = clip_text(small, &to_latin1(name), col(62) - col(11));
+        let name = clip_text(small, &to_latin1(name), col(59) - col(11));
         linked_line(col(11), sy, small, INK, &name, &[(name.clone(), Link::Club(*idx))], &mut hits);
         text_at(col(70), sy, sy + rh, small, INK, v[0].to_string().as_bytes(), 2);
         text_at(col(84), sy, sy + rh, small, INK, (v[4] - v[5]).to_string().as_bytes(), 2);

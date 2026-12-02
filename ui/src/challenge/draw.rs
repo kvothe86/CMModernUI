@@ -519,8 +519,14 @@ pub unsafe fn overlay() {
         }
         // Back
         let b = (x1, sh * 929 / 1000, x2, sh * 988 / 1000);
-        fill(b.0, b.1, b.2, b.3, if lit(&Spot::Back) { SELECTED } else { BORDER });
-        text_at((b.0 + b.2) / 2, b.1, b.3, f(4), if lit(&Spot::Back) { GOLD } else { INK }, b"Back", 1);
+        if small_screen() {
+            fill(b.0, b.1, b.2, b.3, if lit(&Spot::Back) { SELECTED } else { BORDER });
+            text_at((b.0 + b.2) / 2, b.1, b.3, f(4), if lit(&Spot::Back) { GOLD } else { INK }, b"Back", 1);
+        } else {
+            // (the look of the other overlay pages: rounded, steel, white f3)
+            rounded(b.0, b.1, b.2, b.3, if lit(&Spot::Back) { [0x3a, 0x5a, 0x86] } else { [0x2c, 0x46, 0x6a] }, 6);
+            text_at((b.0 + b.2) / 2, b.1, b.3, f(3), WHITE, b"Back", 1);
+        }
         spot(b, Spot::Back);
         let area = (x1, tabs + tab_h + sh * 15 / 1000, x2, b.1 - sh * 15 / 1000);
         if page.is_empty() {

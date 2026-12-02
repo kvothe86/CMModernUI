@@ -692,7 +692,7 @@ pub unsafe fn open_medical(club: usize) {
 /// The physio's page (or only measures it: `dry`). Returns its last line's end.
 #[allow(clippy::too_many_arguments)]
 unsafe fn paint_medical(md: &Medical, dry: bool, x0: i32, top: i32, pw: i32, fb: u32, fm: u32, fs: u32, ft: u32) -> i32 {
-    let tall = |f: u32| game::<extern "C" fn(i32) -> i32>(FONT_HEIGHT)((f & 0xffff) as i32);
+    let tall = |f: u32| game::<extern "C" fn(i32) -> i32>(FONT_HEIGHT)((f & 0xffff) as i32) * 13 / 10; // (the large staff fonts draw taller than their measure: rows ran into each other, night 14)
     let m = pw / 20;
     let (l, rt) = (x0 + m, x0 + pw - m);
     let text = |x: i32, y: i32, f: u32, c: [u8; 3], s: &str, align: i32| {
@@ -954,7 +954,7 @@ pub unsafe fn open_scouting(club: usize) {
 /// The chief scout's page (or only measures it: `dry`). Returns its last line's end.
 #[allow(clippy::too_many_arguments)]
 unsafe fn paint_scouting(sc: &Scouting, dry: bool, x0: i32, top: i32, pw: i32, fb: u32, fm: u32, fs: u32, ft: u32) -> i32 {
-    let tall = |f: u32| game::<extern "C" fn(i32) -> i32>(FONT_HEIGHT)((f & 0xffff) as i32);
+    let tall = |f: u32| game::<extern "C" fn(i32) -> i32>(FONT_HEIGHT)((f & 0xffff) as i32) * 13 / 10; // (the large staff fonts draw taller than their measure: rows ran into each other, night 14)
     let m = pw / 20;
     let (l, rt) = (x0 + m, x0 + pw - m);
     let text = |x: i32, y: i32, f: u32, c: [u8; 3], s: &str, align: i32| {
@@ -998,7 +998,18 @@ unsafe fn paint_scouting(sc: &Scouting, dry: bool, x0: i32, top: i32, pw: i32, f
         // (columns moved for the larger fonts: Pos ran into Age, Club into Value, night 12)
         text(col(29), y, ft, LIGHT, &r.3, 0);
         text(col(44), y, ft, LIGHT, &r.4.to_string(), 2);
-        text(col(46), y, ft, LIGHT, &r.5, 0);
+        // (a long club cut before the value: "Club Social y Deportivo Colo Colo" ran under it)
+        let room = col(85) - text_width(ft, &to_latin1(&r.6)) - 14 - col(46);
+        let mut club = r.5.clone();
+        while !club.is_empty() && text_width(ft, &to_latin1(&club)) > room {
+            club.pop();
+            club = format!("{}..", club.trim_end_matches('.').trim_end());
+            if text_width(ft, &to_latin1(&club)) <= room {
+                break;
+            }
+            club.truncate(club.len().saturating_sub(2));
+        }
+        text(col(46), y, ft, LIGHT, &club, 0);
         text(col(85), y, ft, LIGHT, &r.6, 2);
         if !dry {
             stars(col(87), y + 2, star, r.7 * 20, GOLD);
@@ -1021,7 +1032,7 @@ pub unsafe fn open_youth(club: usize) {
 /// The youth coach's page (or only measures it: `dry`). Returns its last line's end.
 #[allow(clippy::too_many_arguments)]
 unsafe fn paint_youth(yr: &Youth, dry: bool, x0: i32, top: i32, pw: i32, fb: u32, fm: u32, fs: u32, ft: u32) -> i32 {
-    let tall = |f: u32| game::<extern "C" fn(i32) -> i32>(FONT_HEIGHT)((f & 0xffff) as i32);
+    let tall = |f: u32| game::<extern "C" fn(i32) -> i32>(FONT_HEIGHT)((f & 0xffff) as i32) * 13 / 10; // (the large staff fonts draw taller than their measure: rows ran into each other, night 14)
     let m = pw / 20;
     let (l, rt) = (x0 + m, x0 + pw - m);
     let text = |x: i32, y: i32, f: u32, c: [u8; 3], s: &str, align: i32| {
@@ -1231,6 +1242,8 @@ pub unsafe fn figures(club: usize) -> Option<([Col; 4], i64, i64, Money)> {
 
 unsafe fn button_rect() -> Option<(i32, i32, i32, i32, u32)> {
     let (_, y1, x2, y2, font) = BUTTON?;
+    // (View beside them is drawn two sizes up at 1680 (`roomier_font`): these as large, night 14)
+    let font = if !small_screen() && font >> 16 == 0xffff { font & !0xffff | ((font & 0xffff) + 2).min(4) } else { font };
     let w = text_width(font, b"P&L report") + 56;
     Some((x2 + 14, y1, x2 + 14 + w, y2, font))
 }
@@ -1613,7 +1626,11 @@ unsafe fn draw() {
     // (the staff's pages: their sections (fs) and rows (ft) as large as the panel takes; rows in
     // the smallest font were hard to read on a short page, user 2026-11-24)
     let staff_tiers = [(f5, f5, f5, f5, 5), (f5, f5, f5, f3, 5), (f3, f3, f3, f3, 5), (f3, f3, f3, f2, 5), (f2, f2, f2, f2, 5), (f2, f2, f2, f1, 5), (f2, f1, f1, f1, 5)];
-    let tiers: &[(u32, u32, u32, u32, i32)] = if staff_page.is_some() { &staff_tiers } else { &money_tiers };
+    // (the contract planner fills a third of the paper in the money tiers' small print: larger
+    // tiers first, night 14)
+    // (f3 rows overran: the page's line steps are measured for these smaller fonts)
+    let plan_tiers = [(f5, f2, f2, f2, 5), (f5, f2, f2, f1, 5), (f3, f2, f1, f1, 5), (f3, f1, f1, f1, 4), (f2, f1, f1, f1, 3)];
+    let tiers: &[(u32, u32, u32, u32, i32)] = if staff_page.is_some() { &staff_tiers } else if plan.is_some() { &plan_tiers } else { &money_tiers };
     let tier = *tiers
         .iter()
         .find(|t| {
@@ -1644,7 +1661,7 @@ unsafe fn draw() {
     }
     let b = back_rect();
     // (user 2026-11-13 polish: at 1680 rounded, in from the corner)
-    let (bc, sc) = (if HOVER { [0x3a, 0x5a, 0x86] } else { [0x2c, 0x46, 0x6a] }, if SAVE_HOVER { [0x3a, 0x5a, 0x86] } else { [0x24, 0x28, 0x30] });
+    let (bc, sc) = (if HOVER { [0x3a, 0x5a, 0x86] } else { [0x2c, 0x46, 0x6a] }, if SAVE_HOVER { [0x3a, 0x5a, 0x86] } else { [0x3a, 0x40, 0x4a] });
     if small_screen() {
         fill(b.0, b.1, b.2, b.3, bc);
     } else {
@@ -1737,7 +1754,7 @@ unsafe fn paint_plan(p: &Plan, dry: bool, x0: i32, top: i32, pw: i32, fb: u32, f
             y += tall(ft) + 8;
             continue;
         }
-        for (x, head, align) in [(l, "Player", 0), (col(40), "Pos", 0), (col(56), "Age", 2), (col(78), "Wage", 2), (col(88), "Ends", 2), (rt, "Value", 2)] {
+        for (x, head, align) in [(l, "Player", 0), (col(38), "Pos", 0), (col(54), "Age", 2), (col(70), "Wage", 2), (col(85), "Ends", 2), (rt, "Value", 2)] {
             text(x, y, ft, MUTED, head, align);
         }
         y += tall(ft) + 2;
@@ -1745,10 +1762,10 @@ unsafe fn paint_plan(p: &Plan, dry: bool, x0: i32, top: i32, pw: i32, fb: u32, f
         y += 3;
         for r in rows {
             text(l, y, ft, INK, &r.name, 0);
-            text(col(40), y, ft, INK, &r.pos, 0);
-            text(col(56), y, ft, INK, &r.age.to_string(), 2);
-            text(col(78), y, ft, INK, &money.full(r.wage * 52), 2);
-            text(col(88), y, ft, INK, &format!("{} {}", MONTHS[r.end_month.clamp(0, 11) as usize], r.end_year), 2);
+            text(col(38), y, ft, INK, &r.pos, 0);
+            text(col(54), y, ft, INK, &r.age.to_string(), 2);
+            text(col(70), y, ft, INK, &money.full(r.wage * 52), 2);
+            text(col(85), y, ft, INK, &format!("{} {}", MONTHS[r.end_month.clamp(0, 11) as usize], r.end_year), 2);
             text(rt, y, ft, INK, &money.full(r.value), 2);
             y += tall(ft) + 2;
         }
@@ -1913,8 +1930,17 @@ unsafe fn paint(r: &Report, dry: bool, x0: i32, top: i32, pw: i32, fb: u32, fm: 
                 dot(p.0, p.1, 3, if v < 0 { LOSS } else { NAVY });
             }
         }
+        // (every month's label only while they fit: three seasons ran them into one strip,
+        // night 14; else every 2nd, 3rd... counted back from the last month, which keeps its own)
+        let gap = if n > 1 { (at(1, 0).0 - at(0, 0).0).max(1) } else { 1 };
+        let step = ((text_width(ft, b"May") + 8 + gap - 1) / gap).max(1) as usize;
+        let last = r.history.len().saturating_sub(1);
         for (k, h) in r.history.iter().enumerate() {
-            text(at(k, 0).0, y + ch - tall(ft) - 4, ft, MUTED, MONTHS[(h.1 as usize).clamp(1, 12) - 1].as_bytes(), 1);
+            // (not under the forecast's "Jun" either)
+            let by_forecast = fc.is_some() && n - 1 - k < step && k != n - 1;
+            if (last - k) % step == 0 && !by_forecast {
+                text(at(k, 0).0, y + ch - tall(ft) - 4, ft, MUTED, MONTHS[(h.1 as usize).clamp(1, 12) - 1].as_bytes(), 1);
+            }
         }
         if fc.is_some() {
             text(at(n - 1, 0).0, y + ch - tall(ft) - 4, ft, MUTED, b"Jun", 1);

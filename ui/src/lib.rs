@@ -970,7 +970,9 @@ unsafe fn story_header(rect: (i32, i32, i32, i32), head: &[u8], date: &[u8], fon
         // (a staff member's monthly report: his portrait in the club's colours)
         tx += h - 22 + 16;
     }
-    let key = story_crest(head, body);
+    // (a portrait already says whose story it is: no crest beside it, so the title keeps its
+    // size; with both and Full Report it came out a third of the others, night 14)
+    let key = if tx > x1 + 16 { None } else { story_crest(head, body) };
     if let Some(key) = &key {
         let tile = h - 22;
         if has_crest(key) {
@@ -985,7 +987,8 @@ unsafe fn story_header(rect: (i32, i32, i32, i32), head: &[u8], date: &[u8], fon
     let big = if small_screen() { font & !0xffff | (2..=7).rev().find(|&n| tall(n) * 5 / 4 <= h * 47 / 100).unwrap_or(2) } else { big };
     // the inbox's Respond at the header's right, gold (friends: it was hard to see, 2026-11-30)
     let respond = inbox::respond();
-    let title_end = respond.as_ref().map_or(x2 - 16, |r| r.0 .0 - 16);
+    // (Respond on the date's row, under the headline: the headline keeps the whole width)
+    let title_end = respond.as_ref().filter(|r| r.0 .1 < y1 + h * 45 / 100).map_or(x2 - 16, |r| r.0 .0 - 16);
     put(tx, y1 + 8, title_end, y1 + h * 55 / 100, 0x9, big, GOLD, &latin1(head));
     if let Some(((bx1, by1, bx2, by2), label, live)) = respond {
         rounded(bx1, by1, bx2, by2, if live { GOLD } else { [0x3a, 0x3f, 0x47] }, 8);
@@ -1203,6 +1206,8 @@ extern "C" fn background(x: i32, y: i32, picture: usize) {
         let node = if remote::CLIENT { CLIENT_SCREEN } else if mapped(SCREEN_MANAGER + 0x7e2, 4) { ((SCREEN_MANAGER + 0x7e2) as *const usize).read_unaligned() } else { 0 };
         if node != LAST_NODE {
             LAST_NODE = node;
+            #[allow(static_mut_refs)]
+            ROWS_IN.clear();
             MATCH = false;
             #[allow(static_mut_refs)]
             MATCH_TAB.clear();
@@ -1242,6 +1247,9 @@ extern "C" fn background(x: i32, y: i32, picture: usize) {
         // so the flat fill first: the rest of a larger screen would keep the last screen's parts)
         if *(BACKGROUND_CHANGES_OFF as *const u32) == 0 {
             game::<extern "C" fn(i32, i32, usize)>(BLIT_PICTURE)(x, y, picture);
+            if !MENU_BAR_PICTURE && on(MENU_FIXES) {
+                bar_crest_down();
+            }
             if on(BACKGROUND_SHOW) {
                 keep_picture();
             }
@@ -1250,6 +1258,46 @@ extern "C" fn background(x: i32, y: i32, picture: usize) {
             BEHIND.0.clear();
         }
     }
+}
+
+/// A background picture that carries the menu bar (Restructured 26/27's pack) has a nation's crest
+/// in the bar under the game's last button; cmui's buttons push Game Options down onto it (the
+/// crest drawn through Game Options, night 14). The crest's rows (those unlike the plain bar under
+/// Game Options' home) go down right under the moved button.
+#[allow(static_mut_refs)]
+unsafe fn bar_crest_down() {
+    let (Some(o), s) = (OPTIONS_HOME, options_shift()) else { return };
+    if s <= 0 {
+        return;
+    }
+    with_back_buffer(|bits, pitch, w, h| {
+        let bw = bar_end(w).min(w) as usize;
+        let row = |y: i32| std::slice::from_raw_parts_mut((bits + (y * pitch) as usize) as *mut u16, bw);
+        let plain_y = o.3 + 2;
+        if plain_y + 1 >= h {
+            return;
+        }
+        let plain = row(plain_y).to_vec();
+        let unlike = |y: i32| row(y).iter().zip(&plain).filter(|(a, b)| a != b).count() * 10 > bw;
+        let Some(c1) = (plain_y..h).find(|&y| unlike(y)) else { return };
+        let c2 = (c1..h).rev().find(|&y| unlike(y)).unwrap_or(c1);
+        let top = o.3 + s + 8;
+        if c1 >= top {
+            return;
+        }
+        let crest: Vec<Vec<u16>> = (c1..=c2).map(|y| row(y).to_vec()).collect();
+        // (right under the button: "You Have News" is written at the bar's foot)
+        let dst = top + 6;
+        for y in c1..=c2 {
+            row(y).copy_from_slice(&plain);
+        }
+        for (k, line) in crest.iter().enumerate() {
+            let y = dst + k as i32;
+            if y < h {
+                row(y).copy_from_slice(line);
+            }
+        }
+    });
 }
 
 /// Background Changes on (`background_show`): the panels let the game's picture through. The
@@ -1658,6 +1706,8 @@ extern "C" fn text_box(x1: i32, y1: i32, x2: i32, y2: i32, flags: u32, font: u32
     }
 }
 
+/// Each list row's largest font this screen (y1, y2, font), from the game's asks.
+static mut ROWS_IN: Vec<(i32, i32, u32)> = Vec::new();
 fn text_box_hooked(x1: i32, y1: i32, x2: i32, y2: i32, flags: u32, mut font: u32, mut colour: u32, text: *const i8, caret: i32) {
     unsafe {
         if trace() && !text.is_null() {
@@ -1665,6 +1715,35 @@ fn text_box_hooked(x1: i32, y1: i32, x2: i32, y2: i32, flags: u32, mut font: u32
         }
         if SCRIPTED && !text.is_null() {
             note_label(x1, y1, x2, y2, std::ffi::CStr::from_ptr(text).to_bytes());
+        }
+        // Set Role At Club: the picked role was told from the others only by a pale gold text
+        // (hardly seen, night 14): a lit band behind it, the words in gold
+        if on(THEME_ON) && !text.is_null() && colour & 0xffff == 0xe5ca && x2 - x1 > 800 && y2 - y1 < 40 && std::ffi::CStr::from_ptr(text).to_bytes().starts_with(b"This player is") {
+            fill(x1 - 12, y1, x2, y2 + 1, SELECTED);
+            fill(x1 - 12, y1 + 3, x1 - 9, y2 - 2, GOLD);
+            colour = colour & !0xffff | rgb(GOLD) as u32;
+        }
+        // a list row's largest font as the game asks for it (`roomier_font`'s numbers by it)
+        // (kept for the screen: a cell drawn before the row's name knows it from the last frame;
+        // a row that grows after a cell was drawn smaller draws the screen once more)
+        #[allow(static_mut_refs)]
+        if !text.is_null() && *text != 0 && y2 - y1 < 40 && font >> 16 == 0xffff && x1 > bar_end(screen().0) && !small_screen() {
+            match ROWS_IN.iter_mut().find(|r| (r.0, r.1) == (y1, y2)) {
+                Some(r) if font > r.2 => {
+                    r.2 = font;
+                    REDRAW = true;
+                }
+                Some(_) => {}
+                None if ROWS_IN.len() < 160 => ROWS_IN.push((y1, y2, font)),
+                None => {}
+            }
+        }
+        // the bar's "You Have News": the game's red over a background pack's bar picture (green,
+        // yellow...) could hardly be read; gold on a dark tile there (night 14)
+        if !MENU_BAR_PICTURE && on(MENU_FIXES) && !text.is_null() && std::ffi::CStr::from_ptr(text).to_bytes() == b"You Have\nNews" && x2 <= bar_end(screen().0) {
+            rounded(x1, y1 + 4, x2, y2 - 4, [0x12, 0x14, 0x18], 6); // (not AREA: the picture is let through AREA pixels)
+            game::<extern "C" fn(i32, i32, i32, i32, u32, u32, u32, *const i8, i32)>(TEXT_BOX_ORIG)(x1, y1, x2, y2, flags, font, colour & !0xffff | rgb(GOLD) as u32, text, caret);
+            return;
         }
         if !text.is_null() {
             let s = std::ffi::CStr::from_ptr(text).to_bytes();
@@ -1830,6 +1909,21 @@ fn text_box_hooked(x1: i32, y1: i32, x2: i32, y2: i32, flags: u32, mut font: u32
             // opened over a match result is no list of events)
             if on(MATCH_SCREEN) && match_text(x1, y1, x2, y2, font, colour, t, s.starts_with(b"  ") && !s.starts_with(b"     ")) {
                 return;
+            }
+            // a match title side's name in a colour too near its tile's (Morecambe dark red on
+            // red): white or near-black, whichever reads (night 14)
+            #[allow(static_mut_refs)]
+            if on(MATCH_SCREEN) && !small_screen() && MATCH_SIDES.iter().any(|m| m.1 == (x1, y1, x2, y2)) {
+                if let Some(&(_, tile)) = SIDE_COLOURS.iter().find(|c| c.0 == x1) {
+                    let rgb_of = |p: u32, f565: bool| unpack(p & 0xffff, f565);
+                    let bg = rgb_of(tile as u32, true);
+                    let fg = rgb_of(colour, screen_format() != Some(false));
+                    let lum = |c: [u32; 3]| (c[0] * 299 + c[1] * 587 + c[2] * 114) / 1000;
+                    if lum(bg).abs_diff(lum(fg)) < 90 {
+                        let ink = if lum(bg) > 140 { [0x14, 0x16, 0x1a] } else { WHITE };
+                        colour = colour & !0xffff | rgb(ink) as u32;
+                    }
+                }
             }
             if ability_text(x1, y1, x2, y2, font, t) || squad_ability_text(x1, y1, x2, y2, font, t) {
                 return;
@@ -2101,6 +2195,13 @@ fn text_box_hooked(x1: i32, y1: i32, x2: i32, y2: i32, flags: u32, mut font: u32
             }
             // a list cell whose box `flat_buttons` left out (a position, a date): light blue text
             #[allow(static_mut_refs)]
+            if FLAT_CELL == Some((x1, y1, x2, y2)) && matches!(t, b"-" | b"+" | b"=") && !small_screen() {
+                // a contract's - / + / = steppers are buttons, not list cells: small steel ones as
+                // the screen's other buttons (they came out as faint slot outlines, night 14)
+                rounded(x1 + 2, y1 + 1, x2 - 2, y2 - 1, [0x2b, 0x47, 0x66], 5);
+                text_at((x1 + x2) / 2, y1, y2, font, WHITE, t, 1);
+                return;
+            }
             if FLAT_CELL == Some((x1, y1, x2, y2)) {
                 colour = rgb(CELL_TEXT) as u32;
                 // a slot (a squad's selection cell, a number; small) is a place to drop a player on,
@@ -2456,6 +2557,7 @@ unsafe fn squad_table_row(x1: i32, y1: i32, x2: i32, y2: i32, font: u32, text: *
         Some(_) => LIGHT,
     };
     // (the numbers one font, the one "100%" fits its column in)
+    // (at 1680 "7.11" stands close to "100%"; a size down was far too small next to the names: kept, night 14)
     let n = if small_screen() { fit_font(f, c"100%".as_ptr(), lines[4] - lines[3] - 6) } else { f };
     text_at(mid(2), y1, y2, n, shade, &rating, 1);
     if let Some(fit) = condition(staff).filter(|_| own) {
@@ -2582,7 +2684,59 @@ unsafe fn font_up(font: u32, text: *const i8, width: i32, height: i32, steps: u3
 /// and bands two sizes up as they fit, the rows of a profile tab one. Not the menu bar, a text
 /// being typed, or a match, whose parts are redrawn on their own.
 unsafe fn roomier_font(x1: i32, y1: i32, x2: i32, y2: i32, flags: u32, font: u32, text: *const i8, caret: i32) -> u32 {
-    if !on(BIGGER_TEXT) || text.is_null() || caret >= 0 || MATCH || LIVE_TACTICS || screen().0 < 1280 || x1 < TITLE.0 || y1 < TITLE.3 {
+    // (a match screen: only its tab rows, Match Overview / Player Ratings, as every other
+    // screen's tabs; they were a size smaller than the rest, night 14)
+    let tab = y2 - y1 >= 50 && x2 - x1 >= 250 && flags & 4 != 0;
+    if !on(BIGGER_TEXT) || text.is_null() || caret >= 0 || ((MATCH || LIVE_TACTICS) && !tab) || screen().0 < 1280 || x1 < TITLE.0 || y1 < TITLE.3 {
+        return font;
+    }
+    // a label's row ("  Nation", "  Andy Lowe"): its wide value cell in the label's size, not two
+    // sizes under it (Finances & Info, night 14)
+    static mut ROW_LABEL: (i32, i32, i32, u32) = (i32::MIN, 0, 0, 0);
+    let s = std::ffi::CStr::from_ptr(text).to_bytes();
+    // the season stats table: its numbers in their label's size (League big, "33" two sizes
+    // under it, night 14)
+    static mut STATS_ROW: (i32, i32, u32) = (i32::MIN, 0, 0);
+    if x1 < screen().0 / 4 && stats_label(s.trim_ascii()) && y2 - y1 < 30 {
+        let f = font_up(font, text, x2 - x1 - 4, y2 - y1, 1, 3);
+        STATS_ROW = (y1, y2, f);
+        return f;
+    }
+    if (y1, y2) == (STATS_ROW.0, STATS_ROW.1) && font >> 16 == 0xffff && font < STATS_ROW.2 {
+        return font_up(font, text, x2 - x1 - 4, y2 - y1, STATS_ROW.2 - font, STATS_ROW.2 & 0xffff);
+    }
+    if flags & 0xf == 1 && s.starts_with(b"  ") && !s.starts_with(b"     ") {
+        ROW_LABEL = (y1, y2, x2, font);
+    } else if flags & 0xf == 1 && (y1, y2) == (ROW_LABEL.0, ROW_LABEL.1) && x1 >= ROW_LABEL.2 && x2 - x1 > 200 && font >> 16 == 0xffff && font < ROW_LABEL.3 {
+        return font_up(font, text, x2 - x1 - 4, y2 - y1, ROW_LABEL.3 - font, ROW_LABEL.3 & 0xffff);
+    }
+    // a list row's small cells (a club "FC United", a table's numbers) a size nearer its name
+    // when that is two sizes over them (as they fit; night 14)
+    static mut ROW_BIG: (i32, i32, u32) = (i32::MIN, 0, 0);
+    // a list row's cells a size under its largest (a table's numbers, a fixture's date, venue and
+    // competition under the club's name, night 14): that size, as they fit
+    #[allow(static_mut_refs)]
+    let row_max = ROWS_IN.iter().find(|r| (r.0, r.1) == (y1, y2)).map_or(0, |r| r.2);
+    // (rows, not buttons (a centred word 30+ high: "Season >>" shrank); no narrow cells: the
+    // squad's slot boxes, GK grew, DMC did not fit)
+    let numeric = s.trim_ascii().iter().all(|c| c.is_ascii_digit() || b"-+.%:".contains(c));
+    let button = y2 - y1 >= 30 && flags & 4 != 0 && !numeric;
+    if y2 - y1 < 40 && !button && (x2 - x1 >= 60 || s.trim_ascii().len() == 1) && font >> 16 == 0xffff && font < row_max && matches!(flags & 0xf, 0x1 | 0x9 | 0xc) && !s.trim_ascii().is_empty() {
+        // (room at both sides: the squad's Av R "7.50" grown to its cell's edge ran into Cond)
+        return font_up(font, text, x2 - x1 - 16, y2 - y1, row_max - font, row_max & 0xffff);
+    }
+    if y2 - y1 < 40 && font >> 16 == 0xffff && !s.trim_ascii().is_empty() {
+        if (y1, y2) != (ROW_BIG.0, ROW_BIG.1) {
+            ROW_BIG = (y1, y2, font);
+        } else if font + 2 <= ROW_BIG.2 {
+            return font_up(font, text, x2 - x1 - 2, y2 - y1, 1, (font & 0xffff) + 1);
+        } else {
+            ROW_BIG.2 = ROW_BIG.2.max(font);
+        }
+    }
+    // a table's centred value ("100%", "7.28") stays its row's size; only buttons and tabs grow
+    // (the tactics list's Cond was two sizes over its row, night 14)
+    if x2 - x1 < 120 && !s.is_empty() && s.iter().any(|c| *c == b'%' || *c == b'.') && s.iter().all(|c| c.is_ascii_digit() || b"%.-+ ".contains(c)) {
         return font;
     }
     // (a dropdown's rows start with five spaces; every one is the same size)
@@ -5575,7 +5729,9 @@ unsafe fn match_text(x1: i32, y1: i32, x2: i32, y2: i32, font: u32, colour: u32,
                 .unwrap_or((x1, y1, x2, y2));
             let under = pixel_at(px1 - 3, (py1 + py2) / 2).or_else(|| pixel_at(px2 + 3, (py1 + py2) / 2)).unwrap_or(SIDEBAR);
             fill(px1, py1, px2 + 1, py2 + 1, under);
-            rounded(px1, py1, px2, py2, [0x3a, 0x40, 0x4a], 8);
+            // (a lighter edge on a dark side colour: on Crawley's black the tile was lost, night 14)
+            let dark = (under[0] as u32 + under[1] as u32 + under[2] as u32) < 150;
+            rounded(px1, py1, px2, py2, if dark { [0x6a, 0x72, 0x7e] } else { [0x3a, 0x40, 0x4a] }, 8);
             rounded(px1 + 1, py1 + 1, px2 - 1, py2 - 1, [0x14, 0x17, 0x1c], 7);
             text_at((x1 + x2) / 2, y1, y2, font, WHITE, t, 1);
             return true;
@@ -5940,7 +6096,9 @@ unsafe fn key_stats(x1: i32, x2: i32, font: u32) {
         for (k, (label, v)) in labels.iter().zip(values).enumerate() {
             let cx = sx + col * k as i32 + col / 2;
             text_at(cx, top + 6, mid, small, GREY, label.as_bytes(), 1);
-            text_at(cx, mid - 4, bottom - 6, font, GOLD, v.as_bytes(), 1);
+            // (the values a size up at 1680: they were the labels' size next to the events' big
+            // names, night 14)
+            text_at(cx, mid - 4, bottom - 6, if small_screen() { font } else { font.max(0xffff0003) }, GOLD, v.as_bytes(), 1);
         }
     }
     // the bar: home share M+0x142 (50 when either side has none)

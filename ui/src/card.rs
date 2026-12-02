@@ -321,7 +321,22 @@ unsafe fn lineups((px1, py1, px2, py2): (i32, i32, i32, i32), ty: i32, d: &CardD
         // (a small screen has no subs line under the eleven: the room is the eleventh man's, he
         // was left out at 800x600, night 8)
         let limit = if small_screen() { bottom - row_h - 6 } else { bottom - row_h * 2 };
-        for (label, staff) in eleven.iter() {
+        // goalkeeper to strikers, left to right in a line (Your XI came in pick order, the DMC
+        // under the strikers, while Expected XI was sorted; night 14)
+        let rank = |l: &[u8]| {
+            let line = match l {
+                [b'G', ..] => 0,
+                [b'D', b'M', ..] | [b'W', b'B', ..] => 2,
+                [b'D', ..] | [b'S', b'W', ..] => 1,
+                [b'A', b'M', ..] => 4,
+                [b'M', ..] => 3,
+                _ => 5,
+            };
+            (line, match l.last() { Some(b'L') => 0, Some(b'R') => 2, _ => 1 })
+        };
+        let mut eleven: Vec<_> = eleven.iter().collect();
+        eleven.sort_by_key(|(label, _)| rank(label.as_slice()));
+        for (label, staff) in eleven {
             if y + row_h > limit {
                 break;
             }

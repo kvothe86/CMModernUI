@@ -589,9 +589,11 @@ def surroundings(coll, ex, ey, top, reach):
             # the page's crop cut the left and right ones off, a friend's "no floodlights")
             x, y = sx * (cxa + 4), sy * (cya + 4)
             hgt, z0 = top + 26, 0.0
-            if LEVEL == 3:  # (seated corners: the mast stands on the corner roof's inner edge)
-                f = (ex - 2.5 - PL / 2 - GAP) * ROOF_FRONT
-                x, y, z0, hgt = sx * (PL / 2 + GAP + f), sy * (PW / 2 + GAP + f), top + 6.9, top + 18
+            if LEVEL == 3:  # (seated corners: the mast stands on the corner's back wall, `corners`)
+                # (on the corner roof's inner edge it hung over the seats when the roof layer was
+                # off, "the floodlight sticks into the stand", 2026-12-01)
+                f = ex - 2.5 - PL / 2 - GAP + 0.7
+                x, y, z0, hgt = sx * (PL / 2 + GAP + f), sy * (PW / 2 + GAP + f), top + 2.2, top + 18
             if AMATEUR:  # (slim masts on the walkway beside the pitch, the stands being short)
                 x, y, hgt = sx * (PL / 2 - 14), sy * (PW / 2 + 5.2), 16.0
             legs = lambda z: [(x + dx * (1.3 - 0.8 * z / hgt), y + dy * (1.3 - 0.8 * z / hgt), z) for dx, dy in ((-1, -1), (1, -1), (1, 1), (-1, 1))]
@@ -1225,6 +1227,15 @@ def scene_for(size):
     cam_data.ortho_scale = max(2 * half_w, 2 * half_h * COLUMN_W / H) * 1.06 * W / COLUMN_W
     reach = cam_data.ortho_scale
     surroundings(colls[0], ex, ey, top, reach)
+    if LEVEL == 3:
+        # (on the corner roofs, shadowless, the masts burnt the corner seats and the roofs' inner
+        # edges white, "the light comes through the stands", 2026-12-01: they light the pitch only)
+        lit = bpy.data.collections.new("floodlit")
+        for name in ("pitch", "lines"):
+            lit.objects.link(bpy.data.objects[name])
+        for o in bpy.data.objects:
+            if o.type == "LIGHT" and o.name.startswith("flood"):
+                o.light_linking.receiver_collection = lit
     sun_data = bpy.data.lights.new("sun", "SUN")
     sun_data.energy = 2.4
     sun_data.angle = math.radians(3)

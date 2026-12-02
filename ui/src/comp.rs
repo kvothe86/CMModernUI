@@ -18,6 +18,17 @@ static mut VIEW: Vec<u8> = Vec::new();
 /// frame, a stats view's values this frame (box, text, font), the label column of a records list.
 static mut ROWS: Vec<(i32, i32, i32, i32)> = Vec::new();
 static mut HEADS: Vec<(Vec<u8>, i32, i32, i32, i32)> = Vec::new();
+/// The table's club names' font (its numbers at 1680 in it).
+static mut NAME_FONT: u32 = 0;
+/// A records list's label font at 1680, the value line's too.
+static mut RECORD_FONT: u32 = 0;
+static mut RECORD_ROW: i32 = i32::MIN;
+
+/// A records label's font at 1680: one size over the game's, as its row's height takes it.
+unsafe fn record_font(font: u32, h: i32) -> u32 {
+    let tall = game::<extern "C" fn(i32) -> i32>(0x5e5cd0);
+    if font >> 16 == 0xffff && tall(((font & 0xffff) + 1) as i32) <= h { font + 1 } else { font }
+}
 static mut LINES: Vec<i32> = Vec::new();
 static mut SCORES: Vec<(i32, i32, i32)> = Vec::new();
 static mut DRAWN: Vec<i32> = Vec::new();
@@ -715,7 +726,9 @@ pub unsafe fn text(x1: i32, y1: i32, x2: i32, y2: i32, flags: u32, font: u32, co
         return true;
     }
     // the table's header and the history's: flat, grey
-    let more = (t == b"Third Place" || t == b"Hosts") && w > 100 && SCREEN.ends_with(b"History");
+    // (a league's fourth column, "Playoff Winner": its head was the game's black band beside
+    // three flat grey ones, night 14)
+    let more = (t == b"Third Place" || t == b"Hosts" || t == b"Playoff Winner") && w > 100 && SCREEN.ends_with(b"History");
     // (never a club's Honours: a club with many titles gets a "Winners" cell over 300 wide there,
     // and it was taken for this header, a second cup and the text moved over the count, Ajax)
     let more = more || ((t == b"Winners" || t == b"Runners-up") && w > 300 && VIEW != b"Honours");
@@ -773,10 +786,17 @@ pub unsafe fn text(x1: i32, y1: i32, x2: i32, y2: i32, flags: u32, font: u32, co
     // a records list: the label grey, the value line in colour with the crest it names before it
     if history && flags == 0x1 && raw.starts_with(b"  ") && x1 < 200 && w > 300 && !stats_label(t) {
         LABEL_RIGHT = x2;
+        // (at 1680 a size up, as the other screens' rows: the records were the smallest print
+        // in the game with half the panel free, night 14); the value line takes the same
+        let font = if small_screen() { font } else { record_font(font, y2 - y1) };
+        RECORD_FONT = font;
+        RECORD_ROW = y1;
         text_at(x1 + 8, y1, y2, font, GREY, t.trim_ascii(), 0);
         return true;
     }
-    let after_label = LABEL_RIGHT != i32::MIN && (x1 - LABEL_RIGHT - 2).abs() <= 2;
+    // (a club's Records have a 10 px gap after the label (650 -> 660 at 1680): its values were
+    // left to the game, small and plain, night 14)
+    let after_label = LABEL_RIGHT != i32::MIN && ((x1 - LABEL_RIGHT - 2).abs() <= 2 || (RECORD_ROW == y1 && x1 > LABEL_RIGHT && x1 - LABEL_RIGHT <= 12));
     let after_season = ROWS.iter().any(|r| r.0 == y1 && x1 > r.3 && x1 - r.3 < 20) && !HEADS.iter().any(|h| h.0 == b"Winners");
     if history && flags == 0x1 && w > 300 && (after_label || after_season) {
         // (a club in brackets: "Rory McKenna (Augsburg) - 10")
@@ -785,6 +805,7 @@ pub unsafe fn text(x1: i32, y1: i32, x2: i32, y2: i32, flags: u32, font: u32, co
             let size = h - 4;
             draw_crest(&key, x1 - size - 6, y1 + 2, size);
         }
+        let font = if small_screen() || RECORD_ROW != y1 || RECORD_FONT == 0 { font } else { RECORD_FONT };
         record_line(x1, y1, y2, font, raw);
         return true;
     }
@@ -830,6 +851,8 @@ pub unsafe fn text(x1: i32, y1: i32, x2: i32, y2: i32, flags: u32, font: u32, co
             dot((x1 + x2) / 2, (y1 + y2) / 2, h * 42 / 100, c);
             text_at((x1 + x2) / 2, y1, y2, font, [0x14, 0x16, 0x1a], label.as_bytes(), 1);
         } else {
+            // (a table's place in its club names' size at 1680, as its numbers, night 14)
+            let font = if table() && !small_screen() && NAME_FONT != 0 { NAME_FONT } else { font };
             text_at((x1 + x2) / 2, y1, y2, font, LIGHT, label.as_bytes(), 1);
         }
         return true;
@@ -841,6 +864,9 @@ pub unsafe fn text(x1: i32, y1: i32, x2: i32, y2: i32, flags: u32, font: u32, co
     // the history's winners and runners-up: the crest before the name; a winner's titles so far
     // after it, "(3)"
     if let Some(head) = HEADS.iter().find(|c| c.0 == b"Winners") {
+        // (the Playoff Winner column in the game's orange: every row is one, so it said nothing;
+        // the other columns' white, night 14)
+        let colour = if colour & 0xffff == 0xfc00 && HEADS.iter().any(|h| h.0 == b"Playoff Winner") { colour & !0xffff | 0xe71c } else { colour };
         if flags & 0xf != 0x1 || w <= 200 || !crest_name(x1, y1, x2, y2, flags, font, colour, raw) {
             return false;
         }
@@ -865,6 +891,8 @@ pub unsafe fn text(x1: i32, y1: i32, x2: i32, y2: i32, flags: u32, font: u32, co
         match col.as_deref() {
             Some(b"Pts") => {
                 fill(x1, y1, x2 + 1, y2 + 1, [0x26, 0x2a, 0x31]);
+                // (the club names' size at 1680: Pts was two sizes under them, night 14)
+                let font = if small_screen() || NAME_FONT == 0 { font } else { NAME_FONT };
                 text_at((x1 + x2) / 2, y1, y2, font, GOLD, t, 1);
                 return true;
             }
@@ -886,7 +914,7 @@ pub unsafe fn text(x1: i32, y1: i32, x2: i32, y2: i32, flags: u32, font: u32, co
                     let (f, a) = (row.1, row.2);
                     if let (true, Some(pld)) = (f != i32::MIN && a != i32::MIN, HEADS.iter().find(|h| h.0 == b"Pld")) {
                         let x = gd_right(pld.1);
-                        let small = SMALL_FONT.unwrap_or(0xffff0001);
+                        let small = if small_screen() || NAME_FONT == 0 { SMALL_FONT.unwrap_or(0xffff0001) } else { NAME_FONT };
                         fill(x - if narrow() { 20 } else { 50 }, y1, x + 2, y2, AREA);
                         let d = f - a;
                         let c = if d > 0 { [0x4c, 0xc0, 0x7a] } else if d < 0 { [0xe0, 0x60, 0x58] } else { GREY };
@@ -901,6 +929,7 @@ pub unsafe fn text(x1: i32, y1: i32, x2: i32, y2: i32, flags: u32, font: u32, co
         }
         // the club: its crest before the name, its form at the right of the cell (before GD)
         if flags & 0xf == 0x1 && w > 200 {
+            NAME_FONT = font;
             let drawn = crest_name(x1, y1, x2, y2, flags, font, colour, raw);
             if let Some(pld) = HEADS.iter().find(|h| h.0 == b"Pld").filter(|_| !nation_column() && !live_table()) {
                 if let Some(f) = form_named(t.trim_ascii()) {
