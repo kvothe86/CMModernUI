@@ -60,6 +60,9 @@ FEATURES = [
     ('pl_report', 'Profit and Loss Report',"A P&L report button on a club's Finances & Info tab: a full profit and loss account on a page signed by the made-up firm Accountants & Co, with notes written from how the club is doing. Needs Crests and Profile."),
     ('stadium', 'Stadium Builder',"A Stadium button beside P&L report: the ground drawn, and works the manager orders himself (seats, standing places, a roof, under-soil heating) at the game's own prices, paid at once and built in weeks. Changes the game. Needs P&L Report."),
     ('music', 'Menu Music', "orchestral menu music (needs the MP3s in Data\\cmui_music) with a small player at the foot of the menu bar: the track's name, play / pause, next, mute and a volume bar, kept in cmui.ini."),
+    ('fans', "Supporters' Mood", "The supporters' mood of a human manager's club: a gauge on the club header, a monthly letter from the Supporters' Trust in the news, and crowds and merchandise that rise and fall a little with it. Changes the game."),
+    ('next_five', 'Next Five Fixtures', "The club header shows the next five fixtures as small chips, home or away, coloured by how hard the opponent is."),
+    ('milestones', 'Birthdays and Milestones', "News items when a human manager's player has a birthday or reaches a club milestone (games, goals)."),
 ]
 
 

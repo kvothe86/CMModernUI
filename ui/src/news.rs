@@ -120,6 +120,7 @@ fn kinds_of_headlines() {
     assert!(kind(b"Physio's monthly report - Maurice van der Meer") == Kind::Injury);
     assert!(kind(b"Chief scout's monthly report - Jan Louers") == Kind::Scout);
     assert!(kind(b"Board expecting difficult season") == Kind::Club);
+    assert!(kind(b"Supporters' Trust letter - Angry") == Kind::Other && kind(b"Supporters' Trust letter - Happy") == Kind::Other);
     assert_eq!(short_date(b"31.12.28"), b"31 Dec");
     assert_eq!(short_date(b"Mon 1 Jan AM"), b"Mon 1 Jan");
 }
@@ -131,7 +132,9 @@ fn kind(head: &[u8]) -> Kind {
     // (whole words: "fine" is no "Finland", "finest" or "final")
     let word = |ws: &[&str]| h.split(|c: char| !c.is_alphanumeric()).any(|x| ws.contains(&x));
     // ("fine" also an adjective: "Kolvar in fine form"; a fine has the FA, "over", wages with it)
-    if any(&["youth intake", "youngster", "youth coach's"]) {
+    if any(&["supporters' trust"]) {
+        Kind::Other // (its mood word in the headline: "Angry" was PLAYER, night 15)
+    } else if any(&["youth intake", "youngster", "youth coach's"]) {
         Kind::Youth
     } else if word(&["fined"]) || (word(&["fine", "fines"]) && word(&["fa", "over", "wages", "for", "club", "accepts", "his", "appeals", "disputes"])) {
         Kind::Fine
@@ -490,12 +493,16 @@ static mut NEXT_ACTIVE: bool = true;
 static mut TABS: Vec<((i32, i32, i32, i32), bool, Vec<u8>, u32)> = Vec::new();
 pub static mut MARK_BUTTON: Option<(i32, i32, i32, i32)> = None;
 pub static mut PENDING_MARK: Option<i16> = None;
+/// The news list drawn since the last flip (lib.rs let_picture_through takes it: a whole frame,
+/// which LIST_SHOWN waits for, a picture pack seldom gives, so a dialog from the news kept it).
+pub static mut LIST_THIS_FLIP: bool = false;
 
 /// The screen's texts cmui places things by.
 #[allow(static_mut_refs)]
 pub unsafe fn note_text(x1: i32, y1: i32, x2: i32, y2: i32, flags: u32, font: u32, t: &[u8]) {
     if t == b"Next Unread" {
         LIST_SEEN = true;
+        LIST_THIS_FLIP = true;
         // the news list drawn: not the match screen any more (MATCH is cleared on a whole frame,
         // which a background picture pack never gives: after a match every story lost its card,
         // user 2026-12-01); drawn again so the story's title gets its card

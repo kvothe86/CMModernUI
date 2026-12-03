@@ -243,3 +243,25 @@ Same evening the synth tracks were replaced by eight Kevin MacLeod tracks (CC BY
 `Data\cmui_music\CREDITS.txt`), picked by the site's tags (Electronica / Funk, Bright). Later that evening the user asked for music
 like Europa Universalis 4's (copyrighted): now eight orchestral tracks by Alexander Nakarada (CC BY 4.0,
 `ui\music\tracks`).
+
+## Night 15 (2026-12-03, user's wish: 3 UI improvements, 1 major + 2 smaller features; uncommitted)
+
+Report: `night15\REPORT.md`. Played in F:\CM2627, save ClaudeFCU.
+
+- **Fans (switch 42, major)**: supporters' mood 0..100 per human club. A FANS gauge (5 segments and a
+  word) in the club header; a monthly Supporters' Trust letter in the news; crowds and the shop's
+  merchandise share move with the mood (crowds within 12 % of the first figure, up to capacity). The
+  mood follows results. `fans.rs`, `diary.rs`, `shop.rs`; `staff::post` puts any item in the news.
+- **Next five (switch 43)**: the next five fixtures as chips in the club header, coloured by
+  difficulty, cups with a gold edge (`form::next_five`).
+- **Milestones (switch 44)**: birthdays of the human clubs' players and club milestones (50..300 league
+  games, 25..150 league goals) as news items, at most 3 a day (`milestones.rs`).
+- **Club > Fixtures**: result as a W/D/L pill, next-game band with a gold bar, opponent crest, H/A chips
+  (`form::fixture_cell`).
+- **Club > Training**: solid panel, zebra rows, larger text, morale and condition coloured, Form as
+  five bars (`training.rs`).
+- **Club > Next Match**: preview with a head-to-head band (crests, places, last five) and last-10 bars
+  (`nextmatch.rs`).
+- **Find > Player results**: score pills, blue positions, zebra rows (`searchlist.rs`).
+- **Match > Match Overview**: goal timeline (0, HT, 90) in the events panel's empty middle; home goals
+  above, away below, dots in the side colours with the minute (`timeline`, `note_goals` in `lib.rs`).

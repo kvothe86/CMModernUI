@@ -237,6 +237,13 @@ pub unsafe fn tick() {
     if on(NEWS) {
         crate::staff::tick(year, month);
     }
+    if on(MILESTONES) && !remote::CLIENT {
+        crate::milestones::tick(year, month);
+    }
+    // the supporters' mood, their letter after the staff's reports (`fans.rs`)
+    if on(FANS) && !remote::CLIENT {
+        crate::fans::tick(year, month);
+    }
 }
 
 /// The stadium works under way (`stadium.rs`): club seed, kind, amount, the day they are done

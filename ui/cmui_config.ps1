@@ -47,7 +47,10 @@ $switches = @(
     @('flat_buttons', 'Flat Buttons', 'Buttons flat with soft corners, tabs a bar with the open tab in gold, list cells without a box. Needs Modern Buttons.'),
     @('pl_report', 'P&L Report', 'Finances tab: a button for a signed profit and loss report (Accountants & Co), notes from how the club is doing. Needs Crests and Profile.'),
     @('stadium', 'Stadium Builder', 'Finances tab: a Stadium button to order works on the ground at the game''s prices (changes the game). Needs P&L Report.'),
-    @('music', 'Menu Music', 'orchestral menu music (Data\cmui_music, Alexander Nakarada, CC BY 4.0) with a small player at the foot of the menu bar: play / pause, next, mute, volume.')
+    @('music', 'Menu Music', 'orchestral menu music (Data\cmui_music, Alexander Nakarada, CC BY 4.0) with a small player at the foot of the menu bar: play / pause, next, mute, volume.'),
+    @('fans', 'Supporters'' Mood', 'Club header gauge of the fans'' mood, a monthly Supporters'' Trust letter; crowds and merchandise move with it (changes the game).'),
+    @('next_five', 'Next Five Fixtures', 'Club header: the next five fixtures as chips coloured by how hard the opponent is.'),
+    @('milestones', 'Birthdays and Milestones', 'News items for a player''s birthday and club milestones (games, goals).')
 )
 $extras = @(
     @('hide_ca_pa', 'Hide CA/PA', 'Hide the CA and PA stars on profiles (also the Hide button in the game).'),

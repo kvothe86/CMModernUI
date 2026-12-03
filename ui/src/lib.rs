@@ -59,6 +59,11 @@ mod lineups;
 mod dashboard;
 mod paper;
 mod draw;
+mod fans;
+mod milestones;
+mod training;
+mod searchlist;
+mod nextmatch;
 
 /// Whether `len` bytes at `addr` are committed, readable memory of this process.
 fn mapped(addr: usize, len: usize) -> bool {
@@ -1175,6 +1180,8 @@ extern "C" fn background(x: i32, y: i32, picture: usize) {
         FULL_FRAME = true;
         HEADER_WIDGET = (0, 0, 0, 0); // (a new screen: its header widget, if any, is drawn again)
         ROOMY_ROWS = false; // (the line "Born ..." comes before a profile tab's rows)
+        training::full_frame();
+        searchlist::full_frame();
         #[allow(static_mut_refs)]
         NATION_HIT.clear(); // (the strip, if this screen has one, sets it again)
         TABLE_BEST.0 = 0;
@@ -1185,6 +1192,11 @@ extern "C" fn background(x: i32, y: i32, picture: usize) {
         }
         #[allow(static_mut_refs)]
         LAST_MINUTES.clear();
+        #[allow(static_mut_refs)]
+        TIMELINE_GOALS.clear();
+        #[allow(static_mut_refs)]
+        TIMELINE_CARDS.clear();
+        EVENT_BOTTOM = 0;
         // (an open menu's rows are drawn again in a full frame: a closed submenu's rows must not
         // keep a protected box, `menu_boxes`)
         #[allow(static_mut_refs)]
@@ -1208,6 +1220,8 @@ extern "C" fn background(x: i32, y: i32, picture: usize) {
             LAST_NODE = node;
             #[allow(static_mut_refs)]
             ROWS_IN.clear();
+            training::forget();
+            searchlist::forget();
             MATCH = false;
             #[allow(static_mut_refs)]
             MATCH_TAB.clear();
@@ -1356,7 +1370,9 @@ unsafe fn let_picture_through(left: i32, top: i32, right: i32, bottom: i32) {
     // (the CM Challenge pages keep a plain dark background: their small text over a picture was
     // hard to read, user 2026-11-16)
     // (the stadium page too: its dark tiles came out as the picture, night 11)
-    if BEHIND.0.is_empty() || (on(CHALLENGE) && challenge::page_open()) || stadium::page_open() {
+    // (and the news inbox: story text over a player's photo, night 15 play)
+    let news_list = std::mem::take(&mut news::LIST_THIS_FLIP);
+    if BEHIND.0.is_empty() || (on(CHALLENGE) && challenge::page_open()) || stadium::page_open() || (inbox::active() && news_list) {
         return;
     }
     let area = rgb(AREA);
@@ -1738,6 +1754,10 @@ fn text_box_hooked(x1: i32, y1: i32, x2: i32, y2: i32, flags: u32, mut font: u32
                 None => {}
             }
         }
+        // the Training screen's list (training.rs): its cells drawn there, or a bigger font here
+        if training::text(x1, y1, x2, y2, flags, &mut font, colour, caret, text) || searchlist::text(x1, y1, x2, y2, flags, &mut font, colour, caret, text) {
+            return;
+        }
         // the bar's "You Have News": the game's red over a background pack's bar picture (green,
         // yellow...) could hardly be read; gold on a dark tile there (night 14)
         if !MENU_BAR_PICTURE && on(MENU_FIXES) && !text.is_null() && std::ffi::CStr::from_ptr(text).to_bytes() == b"You Have\nNews" && x2 <= bar_end(screen().0) {
@@ -1751,6 +1771,13 @@ fn text_box_hooked(x1: i32, y1: i32, x2: i32, y2: i32, flags: u32, mut font: u32
             let size = (x2 - x1, y2 - y1);
             // the season stats table: flat headers, values coloured by column, Av R as a pill
             let t = s.trim_ascii();
+            if on(MATCH_CARD) {
+                nextmatch::note(x1, y1, x2, y2, font, t); // the Next Match tab's preview, drawn at the flip
+            }
+            // the club's Fixtures tab: crest, H / A chip, result pill, next game's band (`form.rs`)
+            if on(THEME_ON) && form::fixture_cell(x1, y1, x2, y2, flags, font, t) {
+                return;
+            }
             // the inbox's one row: "Filter :" is cmui's (`news::mark_button`), the game's stood
             // right of its narrow box (user 2026-12-01 screenshot)
             if t == b"Filter :" && on(NEWS) && inbox::active() && inbox::one_row() {
@@ -2388,6 +2415,22 @@ fn text_box_hooked(x1: i32, y1: i32, x2: i32, y2: i32, flags: u32, mut font: u32
         // (flags bit 0x20: a disabled button's text, dim instead of the game's embossed look)
         let disabled = on(MODERN_BUTTONS) && flags & 0x20 != 0;
         let (flags, colour) = if disabled { (flags & !0x20, rgb([0x7c, 0x88, 0x96]) as u32) } else { (flags, colour) };
+        // a title in a colour too near its bar's (a Spanish free agent: navy on red, night 15):
+        // white or near-black, whichever reads; the bar's colour from its top row
+        let colour = match (in_title && !small_screen()).then(|| region(x1.max(t.0 + 4), t.1 + 2, (x2.min(t.2) - x1.max(t.0 + 4)).max(1), 1)).flatten() {
+            Some(px) if !px.is_empty() => {
+                let lum = |c: [u32; 3]| (c[0] * 299 + c[1] * 587 + c[2] * 114) / 1000;
+                let mut row: Vec<u32> = (1..8).map(|k| { let c = px[(px.len() * k / 8).min(px.len() - 1)]; lum([c[0] as u32, c[1] as u32, c[2] as u32]) }).collect();
+                row.sort();
+                let bg = row[row.len() / 2];
+                if bg.abs_diff(lum(unpack(colour & 0xffff, screen_format() != Some(false)))) < 90 {
+                    colour & !0xffff | rgb(if bg > 140 { [0x14, 0x16, 0x1a] } else { WHITE }) as u32
+                } else {
+                    colour
+                }
+            }
+            _ => colour,
+        };
         game::<extern "C" fn(i32, i32, i32, i32, u32, u32, u32, *const i8, i32)>(TEXT_BOX_ORIG)(x1, y1 - lift, x2, y2 - lift, flags, font, colour, text, caret);
         if !in_title && x1 > (t.0 + t.2) / 2 && x2 <= t.2 && y1 >= t.1 && y2 <= (t.1 + t.3) / 2 && (text.is_null() || std::ffi::CStr::from_ptr(text).to_bytes().trim_ascii() != EXPORT_LABEL) {
             // a dropdown in the bar's right half (Print, Action): the right crest stays left of it
@@ -2397,6 +2440,7 @@ fn text_box_hooked(x1: i32, y1: i32, x2: i32, y2: i32, flags: u32, mut font: u32
         }
         if in_title {
             let title = std::ffi::CStr::from_ptr(text).to_bytes();
+            training::note_title(title);
             // 80 pixels in the 106-high bar of 1680x1050, in proportion elsewhere; right of the
             // arrow button at the bar's left
             let size = (CREST_SIZE as i32).min((t.3 - t.1) * 80 / 106);
@@ -3239,14 +3283,15 @@ fn set_setting(key: &str, value: &str) {
 
 /// Every feature has its own switch in cmui.ini (`name=0` turns it off; missing names are
 /// written as on), so each can become a separate misc patch.
-const FEATURES: [&str; 42] = [
+const FEATURES: [&str; 45] = [
     "theme", "tabs", "attribute_bars", "crests", "profile", "stats_table", "news", "club_header",
     "squad_list", "tactics_pitch", "match_screen", "compare_screen", "menu_fixes", "status_bars",
     "search_ability", "scout_stars", "assistant_pick", "team_report", "honours", "export_button",
     "injury_history", "transfer_history", "compare_report", "scout_screen", "bigger_text",
     "squad_table", "table_icons", "background_show", "modern_buttons", "challenge", "career_goals",
     "coach", "weather_icons", "form_timeline", "match_card", "season_review", "national_pool",
-    "saved_lineups", "flat_buttons", "pl_report", "stadium", "music",
+    "saved_lineups", "flat_buttons", "pl_report", "stadium", "music", "fans", "next_five",
+    "milestones",
 ];
 /// Every feature in every list that names the switches (user, 2026-11-07: a solid safeguard
 /// against folders and tools that differ): make_exe.py's count, make_patches.py, install.py,
@@ -3276,6 +3321,9 @@ const FLAT_BUTTONS: usize = 38; // the buttons flat and rounded, the tabs a gold
 const PL_REPORT: usize = 39; // a signed profit and loss report on the Finances & Info tab (`finreport.rs`, the wording in accountants_notes.tsv)
 const STADIUM: usize = 40; // the stadium builder: the manager orders works on his ground at the game's prices (`stadium.rs`; needs pl_report, its button sits beside P&L)
 const MUSIC: usize = 41; // menu music and its control at the foot of the menu bar (`music.rs`, Data\cmui_music)
+pub const FANS: usize = 42; // the supporters' mood: a gauge on the club header, the Supporters' Trust's monthly letter, crowds and merchandise move with it (`fans.rs`)
+pub const NEXT_FIVE: usize = 43; // the next five fixtures as difficulty chips on the club header (`form.rs` `next_five`)
+pub const MILESTONES: usize = 44; // birthdays and club milestones of the human clubs' players as news items (`milestones.rs`)
 const SEARCH_ABILITY: usize = 14;
 const SCOUT_STARS: usize = 15;
 const ASSISTANT_PICK: usize = 16;
@@ -4757,6 +4805,7 @@ fn flip_hooked(left: i32, top: i32, right: i32, bottom: i32) {
         }
         if on(MATCH_CARD) {
             card::flip();
+            nextmatch::flip();
         }
         if on(NEWS) {
             news::mark_button(FULL_FRAME);
@@ -4768,6 +4817,8 @@ fn flip_hooked(left: i32, top: i32, right: i32, bottom: i32) {
         if on(STATS_TABLE) {
             comp::flip(FULL_FRAME);
         }
+        training::flip();
+        searchlist::flip();
         // (scroll bars stay the game's own: cmui's flat ones turned back to the game's while
         // dragged, user 2026-11-06)
         ROW_NAME = (i32::MIN, 0);
@@ -5141,7 +5192,7 @@ unsafe fn tactics_row(x1: i32, y1: i32, x2: i32, y2: i32, font: u32, colour: u32
 
 /// The match engine when the tactics screen is opened during a match (screen parameter 0 is the
 /// Tactics_Screen, +4 the engine; parameter 10 is 6 in a match, 2 outside). `ui\helper_live.md`.
-unsafe fn live_engine() -> Option<usize> {
+pub(crate) unsafe fn live_engine() -> Option<usize> {
     let t = screen_param(0);
     if screen_param(10) != 6 || !readable(t, 8) {
         return None;
@@ -5205,7 +5256,7 @@ unsafe fn live_out(staff: usize) -> bool {
 
 /// A player's row in the match engine (0x1be bytes; +0x69 Staff*, +0x4d live condition 0..10000
 /// as a float, +0x1b rating, +0x19 pitch slot, +0x27 side).
-unsafe fn live_player(e: usize, staff: usize) -> Option<usize> {
+pub(crate) unsafe fn live_player(e: usize, staff: usize) -> Option<usize> {
     (0..40).map(|k| e + 0x4796 + k * 0x1be).find(|&p| rd::<i8>(p + 0x19) != -5 && rd::<usize>(p + 0x69) == staff)
 }
 
@@ -5450,6 +5501,16 @@ unsafe fn league_line() {
     if on(FORM_TIMELINE) && HEADER_PLAIN {
         let (py1, py2) = (top + h + 3, (top + h + 3 + bar * 15 / 106).min(t.3 - 3));
         form::mini(club, (x1 + x2) / 2, py1, py2);
+    }
+    // the next five fixtures right of centre, the supporters' mood left of it (night 15)
+    if HEADER_PLAIN {
+        let (py1, py2) = (top + h + 3, (top + h + 3 + bar * 15 / 106).min(t.3 - 3));
+        if on(NEXT_FIVE) {
+            form::next_five(club, (x1 + x2) / 2, x2, py1, py2);
+        }
+        if on(FANS) {
+            fans::gauge(club, x1, (x1 + x2) / 2, py1, py2);
+        }
     }
     if let Some((_, (bx1, by1, bx2, by2), _)) = pos {
         LEAGUE_LINK = Some(((left, top, left + width, top + h), ((bx1 + bx2) / 2, (by1 + by2) / 2)));
@@ -5805,6 +5866,10 @@ unsafe fn match_text(x1: i32, y1: i32, x2: i32, y2: i32, font: u32, colour: u32,
         let name = t.trim_ascii();
         let lift = event_lift(x1, x2, y1);
         let (y1, y2) = (y1 - lift, y2 - lift);
+        #[allow(static_mut_refs)]
+        {
+            EVENT_BOTTOM = EVENT_BOTTOM.max(y2);
+        }
         fill(x1, y1, x2 + 2, y2, [0x26, 0x2b, 0x31]);
         let r = (y2 - y1) * 30 / 100;
         let c = event_icon(x1 + 14 + r, (y1 + y2) / 2, r, name);
@@ -5828,6 +5893,24 @@ unsafe fn match_text(x1: i32, y1: i32, x2: i32, y2: i32, font: u32, colour: u32,
             }
         }
         let lift = event_lift(x1, x2, y1);
+        // (the timeline's goals: a scorer's minutes, not a card's or an injury's)
+        #[allow(static_mut_refs)]
+        {
+            let home = x1 + x2 < screen().0;
+            let scorer = EVENT_NAMES.iter().filter(|e| e.0 .0 < x1 && (e.0 .0 + e.0 .2 < screen().0) == home).max_by_key(|e| e.0 .0);
+            if scorer.is_some_and(|e| [[0x4c, 0xc0, 0x7a], OWN_GOAL].contains(&event_colour(&e.2))) {
+                note_goals(x1, x2, t);
+            } else if scorer.is_some_and(|e| event_colour(&e.2) == [0xd8, 0x30, 0x30]) {
+                // a red card: on the timeline too, on its side (night 15: Barrow, Hartlepool)
+                let digits: Vec<u8> = t.trim_ascii().iter().copied().take_while(u8::is_ascii_digit).collect();
+                if let Some(minute) = std::str::from_utf8(&digits).ok().and_then(|d| d.parse::<i32>().ok()) {
+                    if !TIMELINE_CARDS.contains(&(home, minute)) {
+                        TIMELINE_CARDS.push((home, minute));
+                    }
+                }
+            }
+            EVENT_BOTTOM = EVENT_BOTTOM.max(y2 - lift);
+        }
         fill(x1 - 2, y1 - lift, x2, y2 - lift, [0x26, 0x2b, 0x31]);
         text_at(x2 - 14, y1 - lift, y2 - lift, minutes_font(font, x2 - x1 - 12, t.trim_ascii()), GOLD, t.trim_ascii(), 2);
         // (one cell a side: the other side's event on the same row comes between this and its
@@ -5844,6 +5927,7 @@ unsafe fn match_text(x1: i32, y1: i32, x2: i32, y2: i32, font: u32, colour: u32,
     #[allow(static_mut_refs)]
     if let Some(((mx1, my1, mx2, my2), minutes, bottom)) = LAST_MINUTES.iter_mut().find(|m| (m.0 .0, m.0 .2) == (x1, x2)) {
         if digits && x1 == *mx1 && x2 == *mx2 && y1 > *bottom && y1 - *bottom <= 8 && y2 - y1 < 40 {
+            note_goals(x1, x2, t);
             let joined = join_minutes(minutes, t);
             // (one row step: from the row above, not from the scorer's top; a third minutes row
             // counted two and lifted the next scorer onto him, Haaland 6 goals 2026-11-19)
@@ -6031,6 +6115,10 @@ unsafe fn match_overlays() {
         text_at(x, y1 + 6, y1 + tile / 2, label, GREY, caps, 2);
         text_at(x, y1 + tile / 2 - 6, y2 - 6, font, WHITE, score, 2);
     }
+    // (a shoot-out's list fills the panel: no timeline over it, night 15 Swindon)
+    if slots.iter().any(|s| s.0 == b"PENALTIES") {
+        EVENT_BOTTOM = i32::MAX; // (no free space: timeline() returns)
+    }
     key_stats(x1, x2, smaller(font, 1));
 }
 
@@ -6055,6 +6143,30 @@ static mut LAST_MINUTES: Vec<((i32, i32, i32, i32), Vec<u8>, i32)> = Vec::new();
 /// (true = home, left half), the row's top and its step to the row above. The events below it on
 /// that side are drawn a step higher, so no empty row is left (user, 2026-11-06).
 static mut EMPTIED: Vec<(bool, i32, i32)> = Vec::new();
+
+/// The goals of this frame's event rows for the timeline: (home side, minute); an own goal counts
+/// for the other side. The lowest bottom of the event rows drawn (the timeline needs room under it).
+static mut TIMELINE_GOALS: Vec<(bool, i32)> = Vec::new();
+/// The red cards the same way: (home side, minute).
+static mut TIMELINE_CARDS: Vec<(bool, i32)> = Vec::new();
+static mut EVENT_BOTTOM: i32 = 0;
+
+/// Notes the goals of a scorer's minutes cell ("9", "pen 9", "40, 48", "og 30") for the timeline.
+#[allow(static_mut_refs)]
+unsafe fn note_goals(x1: i32, x2: i32, t: &[u8]) {
+    let home = x1 + x2 < screen().0;
+    for part in t.split(|&c| c == b',').map(<[u8]>::trim_ascii) {
+        let own = part.starts_with(b"og");
+        let part = part.strip_prefix(b"pen ").or(part.strip_prefix(b"og ")).unwrap_or(part);
+        let digits: Vec<u8> = part.iter().copied().take_while(u8::is_ascii_digit).collect();
+        if let Some(minute) = std::str::from_utf8(&digits).ok().and_then(|d| d.parse::<i32>().ok()) {
+            let goal = (home != own, minute);
+            if !TIMELINE_GOALS.contains(&goal) {
+                TIMELINE_GOALS.push(goal);
+            }
+        }
+    }
+}
 
 /// How far an event row on a side moves up: a step for each emptied row above it.
 #[allow(static_mut_refs)]
@@ -6107,17 +6219,87 @@ unsafe fn key_stats(x1: i32, x2: i32, font: u32) {
     text_at((bx1 + bx2) / 2, top + 6, mid - 6, small, GREY, b"Last 5 Mins", 1);
     let (by1, by2) = (mid, mid + (bottom - mid) * 55 / 100);
     let split = bx1 + (bx2 - bx1) * p / 100;
-    let colour = |k: usize, fallback: [u8; 3]| {
-        let mut sides = SIDE_COLOURS.clone();
-        sides.sort();
-        sides.get(k).map_or(fallback, |c| { let p = c.1 as u32; [((p >> 11 & 31) * 255 / 31) as u8, ((p >> 5 & 63) * 255 / 63) as u8, ((p & 31) * 255 / 31) as u8] })
-    };
-    let (home, away) = (colour(0, P1), colour(1, P2));
+    let colour = side_colour;
+    let (home, mut away) = (colour(0, P1), colour(1, P2));
+    // two sides in one colour (FC United v Dulwich, both red, night 15): the away share lighter,
+    // and a dark seam between the shares
+    if (0..3).map(|i| (home[i] as i32 - away[i] as i32).abs()).sum::<i32>() < 90 {
+        away = away.map(|c| (c as u32 + (255 - c as u32) * 45 / 100) as u8);
+    }
     fill(bx1, by1, split, by2, home);
     fill(split, by1, bx2, by2, away);
+    fill(split - 1, by1, split + 1, by2, [0x10, 0x12, 0x14]);
     let ink = |c: [u8; 3]| if c[0] as u32 * 3 + c[1] as u32 * 6 + c[2] as u32 > 1200 { [0x10, 0x12, 0x14] } else { WHITE };
     text_at((bx1 + split) / 2, by1, by2, small, ink(home), format!("{p}%").as_bytes(), 1);
     text_at((split + bx2) / 2, by1, by2, small, ink(away), format!("{}%", 100 - p).as_bytes(), 1);
+    timeline(x1, x2, top, small, home, away);
+}
+
+/// The title side's colour k (0 home, 1 away) from the band's pixels.
+#[allow(static_mut_refs)]
+fn side_colour(k: usize, fallback: [u8; 3]) -> [u8; 3] {
+    let mut sides = unsafe { SIDE_COLOURS.clone() };
+    sides.sort();
+    sides.get(k).map_or(fallback, |c| { let p = c.1 as u32; [((p >> 11 & 31) * 255 / 31) as u8, ((p >> 5 & 63) * 255 / 63) as u8, ((p & 31) * 255 / 31) as u8] })
+}
+
+/// The match timeline in the free space between the event rows and the key stats strip (`top`):
+/// 0' to 90' (120' once a goal came in extra time), HT at 45; home goals above the line in the
+/// home colour, away goals below in the away colour, each with its minute.
+#[allow(static_mut_refs)]
+unsafe fn timeline(x1: i32, x2: i32, top: i32, font: u32, home: [u8; 3], away: [u8; 3]) {
+    let (_, h) = screen();
+    let free = top - EVENT_BOTTOM;
+    if free < 60 {
+        return;
+    }
+    let cy = top - (h * 70 / 1050).min(free / 2);
+    let (lx, rx) = (x1 + 40, x2 - 40);
+    let end = if TIMELINE_GOALS.iter().any(|g| g.1 > 90) { 120 } else { 90 };
+    let at = |m: i32| lx + (rx - lx) * m.clamp(0, end) / end;
+    let lh = (h * 20 / 1050).max(12);
+    // (night 15 look: dark band, light line, stems and ringed dots; the first build was too faint)
+    let r = (h * 9 / 1050).max(4);
+    let big = if small_screen() { font } else { font.max(0xffff0003) };
+    let band = r * 2 + 8 + lh;
+    pill(lx - 16, cy - band, rx + 16, cy + band, [0x1c, 0x20, 0x27]);
+    fill(lx, cy - 1, rx, cy + 2, [0x9a, 0xa3, 0xad]);
+    for m in (15..end).step_by(15) {
+        fill(at(m), cy - 3, at(m) + 1, cy + 4, [0x6a, 0x72, 0x7c]);
+    }
+    for (m, label) in [(0, "0"), (45, "HT"), (end, if end == 90 { "90" } else { "120" })] {
+        fill(at(m) - 1, cy - 6, at(m) + 1, cy + 7, [0xc8, 0xcd, 0xd4]);
+        text_at(at(m), cy + 7, cy + 7 + lh, font, GREY, label.as_bytes(), 1);
+    }
+    // red cards: a small card standing on the line on the side it went to, under the goals' dots
+    for &(is_home, minute) in TIMELINE_CARDS.iter() {
+        let (x, hw, ch) = (at(minute), (r * 5 / 9).max(3), r * 3 / 2);
+        let (y1, y2) = if is_home { (cy - 2 - ch, cy - 2) } else { (cy + 3, cy + 3 + ch) };
+        fill(x - hw - 1, y1 - 1, x + hw + 1, y2 + 1, [0x10, 0x12, 0x14]);
+        fill(x - hw, y1, x + hw, y2, [0xd8, 0x30, 0x30]);
+    }
+    // goals of a side close together share one dot, "30, 31" (night 15: the labels ran into "3031")
+    let mut groups: Vec<(bool, i32, String)> = Vec::new();
+    let mut goals = TIMELINE_GOALS.clone();
+    goals.sort_by_key(|g| g.1);
+    for (is_home, minute) in goals {
+        match groups.iter_mut().rev().find(|g| g.0 == is_home) {
+            Some(g) if at(minute) - at(g.1) < r * 2 + text_width(big, g.2.as_bytes()) => g.2 += &format!(", {minute}"),
+            _ => groups.push((is_home, minute, minute.to_string())),
+        }
+    }
+    for (is_home, minute, label) in groups {
+        let x = at(minute);
+        let (dy, c) = if is_home { (-(r + 8), home) } else { (r + 8, away) };
+        let (s1, s2) = if dy < 0 { (cy + dy, cy) } else { (cy, cy + dy) };
+        fill(x - 1, s1, x + 1, s2, [0xc8, 0xcd, 0xd4]);
+        // (a white side's dot gets a dark ring: Bury's vanished in a white one)
+        let light = c[0] as u32 * 3 + c[1] as u32 * 6 + c[2] as u32 > 1800;
+        dot(x, cy + dy, r + 2, if light { [0x50, 0x58, 0x62] } else { WHITE });
+        dot(x, cy + dy, r, c);
+        let (y1, y2) = if is_home { (cy + dy - r - lh - 2, cy + dy - r - 2) } else { (cy + dy + r + 2, cy + dy + r + lh + 2) };
+        text_at(x, y1, y2, big, WHITE, label.as_bytes(), 1);
+    }
 }
 
 const DRAW_GLYPH: usize = 0x5e3ce0; // gui_draw_glyph(x, y, colour, glyph: w, h, w*h mask bytes)

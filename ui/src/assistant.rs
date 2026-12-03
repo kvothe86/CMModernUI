@@ -14,6 +14,32 @@ const SET_SLOT: usize = 0x896a90; // thiscall(club, slot 0..19, Staff*, team)
 const GET_SLOT: usize = 0x8968f0; // thiscall(club, slot, team) -> Staff*
 const SET_CAPTAIN_FROM_SLOT: usize = 0x897760; // thiscall(club, slot, team)
 const SET_TAKER: usize = 0x897bb0; // thiscall(club, role 0..4, choice 0..1, Staff* or 0, team)
+const SET_PLAYMAKER: usize = 0x897ee0; // thiscall(club, choice 0..1, Staff*, team) (rust selection.rs set_choice: pair_86)
+const CREATIVITY: (usize, bool) = (0x43, true);
+const PASSING: (usize, bool) = (0x37, true);
+
+/// The playmaker (first and second choice) from the eleven, by Creativity + Passing: Best team
+/// left a benched playmaker in place (play3 2030, twice). `outfield` the eleven without the keeper;
+/// `ts` the open tactics screen, whose own copy (+0x4a24, written back on Ok) is set in the form it
+/// already holds (Staff* or staff index), and left alone when that is unclear.
+unsafe fn set_playmakers(tactics: usize, club: usize, mut outfield: Vec<usize>, ts: Option<usize>) {
+    outfield.sort_by_key(|&s| -(attribute(s, CREATIVITY) + attribute(s, PASSING)));
+    let set = game::<extern "thiscall" fn(usize, usize, i32, usize, i32) -> i32>(SET_PLAYMAKER);
+    let base = rd::<usize>(STAFF_TABLE);
+    let count = rd::<i32>(crate::STAFF_COUNT).max(0) as usize;
+    for (choice, &s) in outfield.iter().take(2).enumerate() {
+        set(tactics, club, choice as i32, s, 0);
+        if let Some(ts) = ts {
+            let at = (ts + 0x4a24 + choice * 4) as *mut usize;
+            let v = at.read_unaligned();
+            if v >= base && v < base + count * 0x6e {
+                at.write_unaligned(s);
+            } else if v < count {
+                at.write_unaligned((s - base) / 0x6e);
+            }
+        }
+    }
+}
 pub const CLUB_ASSISTANT: usize = 0x53cb80; // cdecl(club) -> Staff*
 const JUDGE: usize = 0x6e86d0; // cdecl(judge, player, club, kind 2 current, reputation -1) -> short
 pub(crate) const INJURY_STATUS: usize = 0x62c400; // thiscall(Injury*, Staff*) -> 0 fit, 1 short of fitness, 2 injured
@@ -1700,7 +1726,12 @@ unsafe fn pick_for(mode: Mode, club: usize, manager: usize, slots: Vec<Vec<u8>>,
     let _perfect = scout::perfect_if(national_team(club));
     let (judging, reading) = if scout::is_perfect() { (20.0, 20.0) } else { (coaching(a, 0x17), coaching(a, 0x21)) };
     let fixture = next_fixture(ts, club);
-    let pool = candidates(a, club, fixture, &unavailable, &before);
+    let mut pool = candidates(a, club, fixture, &unavailable, &before);
+    // in a match (Best team at the kick-off) only the match squad can play: the game left an
+    // injured man out of the squad picked anyway and the note named him (night 15, Orobengoa)
+    if let Some(e) = crate::live_engine() {
+        pool.retain(|c| crate::live_player(e, c.staff).is_some());
+    }
     let eye = Eye { mode, id: rd::<i32>(a), reading, judge: a };
     let score = |c: &Candidate, label: &[u8]| eye.score(c, label);
     let starters: Vec<&[u8]> = slots[..11].iter().map(|s| s.as_slice()).collect();
@@ -1770,6 +1801,7 @@ unsafe fn pick_for(mode: Mode, club: usize, manager: usize, slots: Vec<Vec<u8>>,
             }
         }
     }
+    set_playmakers(tactics, club, eleven.iter().filter(|e| starters[e.0] != b"GK").map(|e| e.1).collect(), ts);
     if let (Some(ts), Some((_, c))) = (ts, captain) {
         let base = rd::<usize>(STAFF_TABLE);
         ((ts + 0x4a20) as *mut i32).write_unaligned(((c - base) / 0x6e) as i32); // its captain, a staff index
@@ -2000,6 +2032,7 @@ pub(crate) unsafe fn fill_team(club: usize, slots: &[Vec<u8>], unavailable: &[us
             taker(tactics, club, role as i32, choice as i32, s, 0);
         }
     }
+    set_playmakers(tactics, club, (0..11).filter(|&s| eleven[s] != 0 && starters[s] != b"GK").map(|s| eleven[s]).collect(), None);
     // (it read "Kenneth Goudmijn: 0 in, 1 on the bench picked." on a loaded XI, play2 2026-11-22)
     let places = |n: usize| if n == 1 { "1 place".to_string() } else { format!("{n} places") };
     let note = match (stand_ins.len(), picked_subs.len()) {

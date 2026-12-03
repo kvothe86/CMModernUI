@@ -44,7 +44,10 @@ NATION_ALIAS = {'holland': 'netherlands', 'united states': 'usa', 'korea republi
                 'korea dpr': 'north-korea', 'china pr': 'china', 'fyr of macedonia': 'north-macedonia',
                 'st vincent & the grenadines': 'saint-vincent-and-the-grenadines',
                 'st. vincent & grenadines': 'saint-vincent-and-the-grenadines', 'chinese taipei': 'taiwan',
-                'brunei darussalam': 'brunei', 'timor': 'timor-leste', 'east timor': 'timor-leste'}
+                'brunei darussalam': 'brunei', 'timor': 'timor-leste', 'east timor': 'timor-leste',
+                'yugoslavia': 'serbia', 'serbia & montenegro': 'serbia'}
+# a 2001 nation split since: its clubs are looked for on the later countries' pages too
+ALSO = {'serbia': ['montenegro']}
 NOISE = {'fc', 'afc', 'cf', 'sc', 'ac', 'fk', 'sk', 'cd', 'ud', 'club', 'de', 'the', 'kv', 'rc', 'as',
          'ss', 'us', 'calcio', 'football', 'futebol', 'clube', 'cp', 'sv', 'bk', 'if', 'ff', 'nk', 'logo',
          'bv', 'fsv', 'tsv', 'vfl', 'vfb', 'spvgg', '1', 'r', 'cs'}
@@ -175,7 +178,7 @@ def match(why=None, logos=None, out='match.tsv'):
         name, short, rep = text(r[4:55]), text(r[56:82]), struct.unpack_from('<H', r, 128)[0]
         keys = [norm(name), norm(short) or norm(name)]
         near = {id(c): c for t in set(keys[0]) | set(keys[1]) for c in anywhere.get(t, [])}
-        cands = logos.get(slug_of.get(nation), []) + list(near.values())
+        cands = sum((logos.get(s, []) for s in [slug_of.get(nation)] + ALSO.get(slug_of.get(nation), [])), []) + list(near.values())
         # (the picture's file name counts as a name too: the site calls FCSB "FC Steaua București"
         # but files it as fcsb.png; a little less than the name, so SD Logroñés's logrones.png does not
         # tie with UD Logroñés)
@@ -518,7 +521,7 @@ def pack():
     (badges) goes before the site's."""
     from PIL import Image
     owner = {}
-    rows = [(row, f.startswith('badge')) for f in ('match.tsv', 'comp_match.tsv', 'flag_match.tsv', 'badge_match.tsv', 'badge_comp_match.tsv', 'carry_match.tsv', 'hand_match.tsv')
+    rows = [(row, f.startswith('badge')) for f in ('match.tsv', 'comp_match.tsv', 'flag_match.tsv', 'badge_match.tsv', 'badge_comp_match.tsv', 'carry_match.tsv', 'wiki_match.tsv', 'hand_match.tsv')
             if os.path.exists(f'{TSV}/{f}') for row in csv.reader(open(f'{TSV}/{f}', encoding='utf-8'), delimiter='\t')]
     for (cid, name, nation, rep, site, url, fit, short), from_pack in rows:
         path = url if os.path.isabs(url) else f'{OUT}/png/{url.rsplit("/", 1)[-1]}'

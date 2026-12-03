@@ -51,7 +51,8 @@ pub unsafe fn button(item: usize, manager: usize, label: *mut u8, size: i32, scr
     let n = ours(item)?;
     load();
     let r = REPORTS.iter().find(|r| r.n == n)?;
-    let kind = if r.head.starts_with("Physio") { 0 } else if r.head.starts_with("Youth") { 1 } else { 2 };
+    // (only the three staff reports have a Full Report page; `post`'s items have none)
+    let kind = if r.head.starts_with("Physio") { 0 } else if r.head.starts_with("Youth") { 1 } else if r.head.starts_with("Chief scout") { 2 } else { return None };
     if label as usize == SCREEN_LABEL && readable(manager, 0x3d) {
         SHOWN = Some((kind, rd::<usize>(manager + 0x39)));
     }
@@ -175,7 +176,7 @@ unsafe fn load() {
             t.split(';').filter_map(|p| p.rsplit_once('=')).filter_map(|(name, id)| Some((name.to_string(), id.parse().ok()?))).collect()
         });
         if let (Ok(n), Ok(face)) = (f[0].parse(), f[2].parse::<usize>()) {
-            REPORTS.push(Report { n, head: f[1].into(), face: face % 9, colours: [colour(f[3]), colour(f[4])], text: f[5].replace('|', "\n"), links });
+            REPORTS.push(Report { n, head: f[1].into(), face: if face < 9 { face } else { NO_FACE }, colours: [colour(f[3]), colour(f[4])], text: f[5].replace('|', "\n"), links });
         }
     }
     FILE = file;
@@ -238,6 +239,10 @@ pub unsafe fn photo(t: &[u8], x: i32, y: i32, size: i32) -> bool {
         }
         None => return false,
     };
+    // (an item posted without a face, `post`: the game's own badge)
+    if face >= 9 {
+        return false;
+    }
     let size = size.max(8);
     blend(x, y, size, size, |col, row| {
         let (c, r) = ((col as usize * N / size as usize).min(N - 1), (row as usize * N / size as usize).min(N - 1));
@@ -282,29 +287,54 @@ pub unsafe fn tick(year: i32, month: i32) {
                 face = (face + 1) % 9;
             }
             used.push(face);
-            let n = REPORTS.iter().map(|r| r.n).max().unwrap_or(0) + 1;
-            // (each person the text names, once; the longest names first, so "Jack Janssen" is not
-            // taken for a "Janssen" link)
-            let mut links: Vec<(String, i32)> = named.iter().filter(|(name, _)| body.contains(name.as_str())).cloned().collect();
-            links.sort_by_key(|(name, _)| std::cmp::Reverse(name.len()));
-            links.dedup_by(|a, b| a.0 == b.0);
-            REPORTS.push(Report { n, head: head.clone(), face, colours, text: body, links });
-            let mut item = [0u8; 0xe0];
-            let it = item.as_mut_ptr() as usize;
-            game::<extern "thiscall" fn(usize, i32, i32) -> usize>(NEWS_NEW)(it, 0x1388, 1);
-            let slot = |k: usize, v: u32| ((it + 5 + 4 * k) as *mut u32).write_unaligned(v);
-            slot(0, rd::<i32>(staff) as u32);
-            slot(1, 1);
-            slot(2, MARK);
-            let short = to_latin1(&head);
-            std::ptr::copy_nonoverlapping(short.as_ptr(), (it + 5 + 12) as *mut u8, short.len().min(67));
-            slot(20, MARK2);
-            slot(21, n);
-            game::<extern "thiscall" fn(usize, usize, usize) -> i32>(SEND)(news, it, club);
-            log(&format!("staff: report {n} {head}"));
+            send(news, staff, club, &head, body, face, colours, &named);
         }
     }
     save();
+}
+
+/// No portrait: the item keeps the game's own badge (`photo` false).
+const NO_FACE: usize = 99;
+
+/// Puts an item of ours in the news of a human manager (`staff`, his staff record) of `club`:
+/// the headline `head` (67 letters at most in the game's own list), the story `body` (lines
+/// apart by '\n'), the people it names linked (their names as `staff_name` writes them, with
+/// ids). With `face`: one of the 9 portraits in the club's colours; None: no portrait. No Full
+/// Report button (only the three staff reports have one). For other modules (`fans.rs`,
+/// `milestones.rs`, night 15); the news screen draws them as the staff reports.
+#[allow(static_mut_refs)]
+pub unsafe fn post(staff: usize, club: usize, head: &str, body: String, face: Option<usize>, named: &[(String, i32)]) {
+    load();
+    let news = rd::<usize>(NEWS);
+    if FILE.is_empty() || news == 0 || !readable(club, 0x5b) {
+        return;
+    }
+    send(news, staff, club, head, body, face.map_or(NO_FACE, |f| f % 9), club_colours(club), named);
+    save();
+}
+
+#[allow(static_mut_refs, clippy::too_many_arguments)]
+unsafe fn send(news: usize, staff: usize, club: usize, head: &str, body: String, face: usize, colours: [[u8; 3]; 2], named: &[(String, i32)]) {
+    let n = REPORTS.iter().map(|r| r.n).max().unwrap_or(0) + 1;
+    // (each person the text names, once; the longest names first, so "Jack Janssen" is not
+    // taken for a "Janssen" link)
+    let mut links: Vec<(String, i32)> = named.iter().filter(|(name, _)| body.contains(name.as_str())).cloned().collect();
+    links.sort_by_key(|(name, _)| std::cmp::Reverse(name.len()));
+    links.dedup_by(|a, b| a.0 == b.0);
+    REPORTS.push(Report { n, head: head.to_string(), face, colours, text: body, links });
+    let mut item = [0u8; 0xe0];
+    let it = item.as_mut_ptr() as usize;
+    game::<extern "thiscall" fn(usize, i32, i32) -> usize>(NEWS_NEW)(it, 0x1388, 1);
+    let slot = |k: usize, v: u32| ((it + 5 + 4 * k) as *mut u32).write_unaligned(v);
+    slot(0, rd::<i32>(staff) as u32);
+    slot(1, 1);
+    slot(2, MARK);
+    let short = to_latin1(head);
+    std::ptr::copy_nonoverlapping(short.as_ptr(), (it + 5 + 12) as *mut u8, short.len().min(67));
+    slot(20, MARK2);
+    slot(21, n);
+    game::<extern "thiscall" fn(usize, usize, usize) -> i32>(SEND)(news, it, club);
+    log(&format!("staff: item {n} {head}"));
 }
 
 /// A person a staff page names (its name as the page writes it), among the club's people.

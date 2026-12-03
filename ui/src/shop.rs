@@ -95,7 +95,7 @@ unsafe extern "thiscall" fn merchandise(table: usize, club: usize) {
         return;
     }
     let (level, items) = kit(club);
-    let share = pct(level, items) + results_pct(club);
+    let share = pct(level, items) + results_pct(club) + if humans().contains(&club) { fans::merch_share(club) } else { 0 };
     let extra = week * share as i64 / 100;
     if extra != 0 {
         finreport::add_merch(club, extra);
