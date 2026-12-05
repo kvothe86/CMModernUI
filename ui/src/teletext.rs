@@ -280,7 +280,8 @@ unsafe fn front_page(channel: usize, rows: &mut Vec<Vec<u8>>) {
             rows.push(Vec::new());
             rows.push(line_of(club, r));
         }
-        None => rows.push(row(&[(WHITE, " No match played yet this season.")])),
+        // (a manager out of work has no club: "no match yet this season" in March, night 16)
+        None => rows.push(row(&[(WHITE, if readable(club, 0x5b) { " No match played yet this season." } else { " Out of work: no club, no match." })])),
     }
     // (the other managers' results; no heading when there are none: single player, night 12)
     let mut elsewhere = Vec::new();

@@ -12,6 +12,26 @@
 //! club index), C cup results (home index, home, goals, goals, away index, away, cup).
 use crate::*;
 
+/// A name in its column: whole when it fits; a person's first name as an initial ("C. Kostoglou");
+/// else cut, a stop at the cut.
+unsafe fn fitted(font: u32, s: &[u8], width: i32, person: bool) -> Vec<u8> {
+    if text_width(font, s) <= width {
+        return s.to_vec();
+    }
+    if let Some(sp) = s.iter().position(|&c| c == b' ').filter(|_| person) {
+        let short = [&s[..1], b". ", &s[sp + 1..]].concat();
+        if text_width(font, &short) <= width {
+            return short;
+        }
+    }
+    let mut t = clip_text(font, s, width - text_width(font, b"."));
+    while t.last() == Some(&b' ') {
+        t.pop();
+    }
+    t.push(b'.');
+    t
+}
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Link {
     Person(i32),
@@ -375,7 +395,7 @@ pub unsafe fn flip() {
         }
         // (right-aligned, a gap before the club: "10TOP", user 2026-12-01)
         text_at(col(8), sy, sy + rh, small, INK, (i + 1).to_string().as_bytes(), 2);
-        let name = clip_text(small, &to_latin1(name), col(59) - col(11));
+        let name = fitted(small, &to_latin1(name), col(59) - col(11), false);
         linked_line(col(11), sy, small, INK, &name, &[(name.clone(), Link::Club(*idx))], &mut hits);
         text_at(col(70), sy, sy + rh, small, INK, v[0].to_string().as_bytes(), 2);
         text_at(col(84), sy, sy + rh, small, INK, (v[4] - v[5]).to_string().as_bytes(), 2);
@@ -389,9 +409,11 @@ pub unsafe fn flip() {
             if sy + rh > sh - m {
                 break;
             }
-            // (clipped to their columns: a long name ran into its club, user 2026-12-01)
-            let who = clip_text(small, &to_latin1(who), col(58) - col(2));
-            let club = clip_text(small, &to_latin1(club), col(90) - col(60));
+            // (clipped to their columns: a long name ran into its club, user 2026-12-01; cut
+            // bare, "Charalampos Kosto", "Aston Vill": a first initial, else a stop marks the cut,
+            // night 16)
+            let who = fitted(small, &to_latin1(who), col(58) - col(2), true);
+            let club = fitted(small, &to_latin1(club), col(90) - col(60), false);
             linked_line(col(2), sy, small, INK, &who, &[(who.clone(), Link::Person(*sid))], &mut hits);
             linked_line(col(60), sy, small, GREY, &club, &[(club.clone(), Link::Club(*cidx))], &mut hits);
             bold(col(98), sy, small, INK, goals.to_string().as_bytes(), 2);

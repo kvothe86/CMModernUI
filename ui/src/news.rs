@@ -121,6 +121,12 @@ fn kinds_of_headlines() {
     assert!(kind(b"Chief scout's monthly report - Jan Louers") == Kind::Scout);
     assert!(kind(b"Board expecting difficult season") == Kind::Club);
     assert!(kind(b"Supporters' Trust letter - Angry") == Kind::Other && kind(b"Supporters' Trust letter - Happy") == Kind::Other);
+    assert!(kind(b"West Ham offer you the position of manager") == Kind::Club);
+    assert!(kind(b"Happy birthday, Vicente Ayala") == Kind::Other);
+    assert!(kind(b"Bayern Munich lead chase for Thiaw") == Kind::Transfer);
+    assert!(kind(b"2040 European Championship host bids submitted") == Kind::Other);
+    assert!(kind(b"Bianco selected in Italy Under 21 squad") == Kind::Match);
+    assert!(kind(b"Thomas Edwards: 50 goals for FC United") == Kind::Other);
     assert_eq!(short_date(b"31.12.28"), b"31 Dec");
     assert_eq!(short_date(b"Mon 1 Jan AM"), b"Mon 1 Jan");
 }
@@ -132,8 +138,12 @@ fn kind(head: &[u8]) -> Kind {
     // (whole words: "fine" is no "Finland", "finest" or "final")
     let word = |ws: &[&str]| h.split(|c: char| !c.is_alphanumeric()).any(|x| ws.contains(&x));
     // ("fine" also an adjective: "Kolvar in fine form"; a fine has the FA, "over", wages with it)
-    if any(&["supporters' trust"]) {
-        Kind::Other // (its mood word in the headline: "Angry" was PLAYER, night 15)
+    if any(&["supporters' trust", "happy birthday"]) || (h.contains(':') && any(&[" games for ", " goals for "])) {
+        // (its mood word in the headline: "Angry" was PLAYER, night 15; a birthday was PLAYER with
+        // a mood card "Happy birthday,", milestones.rs, night 16)
+        Kind::Other
+    } else if word(&["host", "hosts", "hosting"]) && any(&["bid", "championship", "world cup", "olympic"]) {
+        Kind::Other // ("2040 European Championship host bids submitted" was a TRANSFER, night 16)
     } else if any(&["youth intake", "youngster", "youth coach's"]) {
         Kind::Youth
     } else if word(&["fined"]) || (word(&["fine", "fines"]) && word(&["fa", "over", "wages", "for", "club", "accepts", "his", "appeals", "disputes"])) {
@@ -144,6 +154,10 @@ fn kind(head: &[u8]) -> Kind {
         Kind::Warning
     } else if any(&["sacked", "sacks", " sack ", "dismiss", "fired", "relieved of"]) {
         Kind::Sacked
+    } else if any(&["selected in", "called up", "recalled to"]) && any(&["squad"]) {
+        Kind::Match // (an international call-up, "Austbø selected in Norway squad", was CLUB, night 16)
+    } else if any(&["position of manager", "manager's job", "managerial post", "job offer"]) {
+        Kind::Club // ("West Ham offer you the position of manager" was a TRANSFER, night 16)
     } else if any(&["facilit"]) || (any(&["board ", "chairman"]) && !any(&["bid", "transfer", "offer", "sign", "loan"])) {
         // (the board's training facilities: no injury; a board's word before the match and mood
         // words in it, "Board want the title" was MATCH, "Board disappointed by manager verdict"
@@ -163,7 +177,7 @@ fn kind(head: &[u8]) -> Kind {
         Kind::Contract
     } else if finished_transfer(head) {
         Kind::Signed
-    } else if any(&["transfer", "bid", "sign", "offer", "to buy", "loan", "fee", "joins", "accepts", "move", "swap", "release", "free agent", "target", "for sale"]) || gets_player(head) {
+    } else if any(&["transfer", "bid", "sign", "offer", "to buy", "loan", "fee", "joins", "accepts", "move", "swap", "release", "free agent", "target", "for sale", "chase for"]) || gets_player(head) {
         Kind::Transfer
     } else if any(&["rumour", "linked", "mark on", "media", "speculat", "claims", "press", "tipped", "backs", "warns", "insists", "says"]) {
         Kind::Media
@@ -1239,13 +1253,21 @@ fn link_words(words: &mut [Word], links: &mut [Link], lines: &[((i32, i32, i32, 
         // still in the link's own name go with it)
         let lower = |t: &[u8]| {
             let t = t.strip_suffix(b".").or(t.strip_suffix(b",")).or(t.strip_suffix(b":")).or(t.strip_suffix(b";")).unwrap_or(t);
-            t.strip_suffix(b"'s").unwrap_or(t).to_ascii_lowercase()
+            // (and a bare "'": "Claude Opus' contract" linked "Claude" only, night 16)
+            t.strip_suffix(b"'s").or(t.strip_suffix(b"'")).unwrap_or(t).to_ascii_lowercase()
         };
         let name: Vec<Vec<u8>> = links[l].name.split(|&c| c == b' ' || c == b',').filter(|p| !p.is_empty()).map(|p| p.to_ascii_lowercase()).collect();
         while j + 1 < words.len() && words[j + 1].link.is_none() && !words[j + 1].para && name.contains(&lower(&words[j + 1].text))
             && !words[i..=j].iter().any(|w| lower(&w.text) == lower(&words[j + 1].text))
         {
             j += 1;
+        }
+        // (the same backwards: a name the game broke over two lines, "MK | Dons", linked "Dons"
+        // only and its chip said "Dons", night 16)
+        while i > 0 && words[i - 1].link.is_none() && !words[i].para && name.contains(&lower(&words[i - 1].text))
+            && !words[i..=j].iter().any(|w| lower(&w.text) == lower(&words[i - 1].text))
+        {
+            i -= 1;
         }
         // (and the other way: the box a word too wide takes in a word that is not the name's,
         // "Alexandre Penetra is", "of FK Bodø/Glimt", play2 2026-11-22; only where some word of
@@ -1258,13 +1280,19 @@ fn link_words(words: &mut [Word], links: &mut [Link], lines: &[((i32, i32, i32, 
                 i += 1;
             }
         }
+        // (a run of lowercase words only names nothing: the job offer's second box lay over "have
+        // declined this job", night 16)
+        if !words[i..=j].iter().any(|w| w.text.first().is_some_and(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || *c >= 0xc0)) {
+            links[l].name.clear(); // (and no chip: it came as a second "Metropolitan Police")
+            continue;
+        }
         for w in &mut words[i..=j] {
             w.link = Some(l);
         }
         let text = words[i..=j].iter().map(|w| w.text.clone()).collect::<Vec<_>>().join(&b' ');
         let mut t = text.as_slice();
         t = t.strip_suffix(b".").or(t.strip_suffix(b",")).or(t.strip_suffix(b":")).or(t.strip_suffix(b";")).unwrap_or(t);
-        t = t.strip_suffix(b"'s").unwrap_or(t);
+        t = t.strip_suffix(b"'s").or(t.strip_suffix(b"'")).unwrap_or(t);
         links[l].words = Some((i, j));
         links[l].text = t.to_vec();
     }
@@ -1546,9 +1574,13 @@ pub unsafe fn story(head: &[u8], header: (i32, i32, i32, i32), body: (i32, i32, 
     let mut order: Vec<usize> = (0..links.len()).collect();
     order.sort_by_key(|&i| (links[i].words.map_or(usize::MAX, |w| w.0), links[i].rect.1, links[i].rect.0));
     let mut seen = Vec::new();
+    let mut seen_names: Vec<Vec<u8>> = Vec::new();
     let ordered: Vec<Link> = order.into_iter().filter(|&i| {
-        let fresh = !seen.contains(&links[i].object);
+        // (each name once too: the job offer's club came twice, "Metropolitan" and "Metropolitan
+        // Police", night 16)
+        let fresh = !seen.contains(&links[i].object) && !seen_names.contains(&links[i].name);
         seen.push(links[i].object);
+        seen_names.push(links[i].name.clone());
         fresh && !links[i].name.is_empty()
     }).map(|i| links[i].clone()).collect();
     let before = |l: &Link| l.words.and_then(|w| w.0.checked_sub(1)).map(|i| words[i].text.to_ascii_lowercase());
@@ -1669,7 +1701,11 @@ pub unsafe fn story(head: &[u8], header: (i32, i32, i32, i32), body: (i32, i32, 
             assistant::SCOUT_CHIP = Some((r, club, small));
         }
     }
-    if let Some(key) = crest.filter(|k| !k.starts_with(b"flag:")) {
+    // (a club link by the crest's longer name is the crest's club: one chip, the link's with the
+    // crest; "Metropolitan" + "Metropolitan Police", night 16)
+    let crest_key = crest.clone().filter(|k| !k.starts_with(b"flag:"));
+    let same = |l: &Link| crest_key.as_ref().is_some_and(|k| l.club() && !k.is_empty() && l.name.starts_with(k));
+    if let Some(key) = crest_key.clone().filter(|_| !ordered.iter().any(|l| same(l))) {
         let club = club_named(&key).filter(|&c| readable(c + 0x53, 4) && rd::<usize>(c + 0x53) != 0);
         if let Some(c) = club.filter(|c| !ordered.iter().any(|l| l.object == *c)) {
             if let Some(r) = chip(&key, &key, &mut x) {
@@ -1678,7 +1714,8 @@ pub unsafe fn story(head: &[u8], header: (i32, i32, i32, i32), body: (i32, i32, 
         }
     }
     for l in ordered.iter().filter(|l| !on_card.contains(&l.object)) {
-        match chip(&l.key, l.shown(), &mut x) {
+        let key = if same(l) { crest_key.as_deref().unwrap_or(&l.key) } else { &l.key };
+        match chip(key, l.shown(), &mut x) {
             Some(r) => click_at(l, r),
             None => break,
         }

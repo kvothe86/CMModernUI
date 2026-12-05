@@ -753,7 +753,10 @@ pub unsafe fn text(x1: i32, y1: i32, x2: i32, y2: i32, flags: u32, font: u32, co
             text_at(gd_right(x1), y1, y2, font, GREY, b"GD", 2);
             if !nation_column() && !live_table() {
                 let (bw, gap) = if narrow() { NARROW_FORM } else { (22, 70) };
-                text_at(x1 - gap - 5 * bw / 2 - 10, y1, y2, font, GREY, b"Form", 1);
+                // (right on the pills' right end, as they grow leftward: centred over five it stood
+                // left of one pill early in a season, night 16)
+                let _ = bw;
+                text_at(x1 - gap - 2, y1, y2, font, GREY, b"Form", 2);
             }
         }
         return true;

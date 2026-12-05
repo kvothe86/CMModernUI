@@ -382,7 +382,7 @@ unsafe fn club_page(club: usize, day: i32, year: i32) -> Vec<String> {
                 "R",
                 &short_date(f.date.0, f.date.1),
                 &format!("^{}|{} ({})", long(other), short(other), if home { "H" } else { "A" }),
-                &txt(&form::comp_name(f.comp)),
+                &txt(&form::comp_short(f.comp)),
                 &format!("{} {gf}-{ga}", letter(gf, ga)),
                 if f.comp == comp { "!L" } else { "!C" },
                 &format!("@c{other}"),
@@ -1556,7 +1556,8 @@ unsafe fn seg(x0: f32, y0: f32, x1: f32, y1: f32, w: f32, c: [u8; 3]) {
 fn nice_step(max: f64, ticks: f64) -> f64 {
     let raw = (max / ticks).max(1e-9);
     let mag = 10f64.powf(raw.log10().floor());
-    [1.0, 2.0, 2.5, 5.0, 10.0].iter().map(|k| k * mag).find(|&s| s >= raw).unwrap_or(10.0 * mag)
+    // (2.5 only as 25, 250...: a step of 2.5 or 0.25 gave labels rounded to 0 2 5 8 10, night 16)
+    [1.0, 2.0, 2.5, 5.0, 10.0].iter().filter(|&&k| k != 2.5 || mag >= 10.0).map(|k| k * mag).find(|&s| s >= raw).unwrap_or(10.0 * mag)
 }
 
 /// (name, colour, dashed, values shown, values)
@@ -2061,7 +2062,8 @@ mod tests {
         assert_eq!(ordinal(23), "23rd");
         assert_eq!(money(1_250_000.0, "$"), "$1.2M");
         assert_eq!(money(-35_000.0, "$"), "-$35K");
-        assert_eq!(nice_step(9.0, 4.0), 2.5);
+        assert_eq!(nice_step(9.0, 4.0), 5.0);
+        assert_eq!(nice_step(90.0, 4.0), 25.0);
         assert_eq!(nice_step(78.0, 4.0), 20.0);
         assert_eq!(slot(6), 0); // July
         assert_eq!(slot(5), 11); // June

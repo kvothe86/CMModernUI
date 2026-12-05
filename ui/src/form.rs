@@ -213,6 +213,16 @@ pub unsafe fn comp_name(comp: i32) -> Vec<u8> {
     game_text(table + comp as usize * 0x6b + 4, 51)
 }
 
+/// A competition's short name (+0x38, as a club's: after the name and a gender byte), else its name.
+pub unsafe fn comp_short(comp: i32) -> Vec<u8> {
+    let (table, count) = (rd::<usize>(COMPS), rd::<i32>(COMP_COUNT));
+    if comp < 0 || comp >= count || !readable(table, count as usize * 0x6b) {
+        return Vec::new();
+    }
+    let s = game_text(table + comp as usize * 0x6b + 0x38, 26);
+    if s.iter().any(|c| c.is_ascii_alphabetic()) { s } else { comp_name(comp) }
+}
+
 /// A competition is a friendly (by its id).
 pub unsafe fn friendly(comp: i32) -> bool {
     is_friendly(comp)
@@ -399,11 +409,15 @@ pub unsafe fn fixture_cell(x1: i32, y1: i32, x2: i32, y2: i32, flags: u32, font:
         return false;
     }
     if !ROW.1 || ROW.0 != y1 {
+        // (a row ends where a text of another row comes: the Fixtures' last row, y 844, was kept
+        // and a league table's row there got a second crest, night 16)
+        ROW.1 = false;
         return false;
     }
     let h = y2 - y1;
     // the opponent: a small crest before the name
-    if x1 > sw / 5 && x1 < sw / 2 && t.len() > 3 && !t.iter().all(|b| b.is_ascii_digit() || *b == b':') {
+    // (short names too: "AZ", "NAC", "PSV" had none, user 2026-12-03; club_named keeps out the rest)
+    if x1 > sw / 5 && x1 < sw / 2 && t.len() >= 2 && t.iter().any(|b| b.is_ascii_alphabetic()) {
         if club_named(t).is_some() {
             let size = h - 4;
             draw_crest(t, x1 - size - 4, y1 + 2, size);

@@ -1724,8 +1724,20 @@ extern "C" fn text_box(x1: i32, y1: i32, x2: i32, y2: i32, flags: u32, font: u32
 
 /// Each list row's largest font this screen (y1, y2, font), from the game's asks.
 static mut ROWS_IN: Vec<(i32, i32, u32)> = Vec::new();
+/// The next text drawn is a value on its bar: a dark shadow under it.
+static mut BAR_SHADOW: bool = false;
 fn text_box_hooked(x1: i32, y1: i32, x2: i32, y2: i32, flags: u32, mut font: u32, mut colour: u32, text: *const i8, caret: i32) {
     unsafe {
+        BAR_SHADOW = false;
+        // a confirm question ("Submit new squad number changes ?") the game sets left in a box
+        // centred on the page: each sat at another place left of the middle; centred (night 16)
+        // (and a notice, "Lewis Orford is injured, and is unavailable for this match.": the game
+        // sizes the box by its own wider measure around the middle, so the text started anywhere;
+        // one line half-way down the page only)
+        let flags = if on(THEME_ON) && !text.is_null() && flags & 0x7 == 0x1 && x2 - x1 > 600 && y2 - y1 < 60
+            && ((x1 + x2) / 2 - (bar_end(screen().0) + screen().0) / 2).abs() < 24
+            && (y1 + y2) / 2 > screen().1 * 45 / 100 && (y1 + y2) / 2 < screen().1 * 62 / 100
+            && { let s = std::ffi::CStr::from_ptr(text).to_bytes().trim_ascii(); (s.ends_with(b"?") || s.ends_with(b".")) && !s.contains(&b'\n') } { flags & !0x7 | 0x4 } else { flags };
         if trace() && !text.is_null() {
             log(&format!("in {x1},{y1}-{x2},{y2} flags {flags:#x} font {font:#x} colour {colour:#x} {:?}", latin1(std::ffi::CStr::from_ptr(text).to_bytes())));
         }
@@ -1734,7 +1746,9 @@ fn text_box_hooked(x1: i32, y1: i32, x2: i32, y2: i32, flags: u32, mut font: u32
         }
         // Set Role At Club: the picked role was told from the others only by a pale gold text
         // (hardly seen, night 14): a lit band behind it, the words in gold
-        if on(THEME_ON) && !text.is_null() && colour & 0xffff == 0xe5ca && x2 - x1 > 800 && y2 - y1 < 40 && std::ffi::CStr::from_ptr(text).to_bytes().starts_with(b"This player is") {
+        if on(THEME_ON) && !text.is_null() && colour & 0xffff == 0xe5ca && x2 - x1 > 800 && y2 - y1 < 40 && { let s = std::ffi::CStr::from_ptr(text).to_bytes(); s.starts_with(b"This player is") || (x1 < screen().0 / 4 && [&b"Assistant Manager"[..], b"Coach", b"Scout", b"Physio", b"Youth Team Coach", b"Director of Football", b"Chief Scout"].contains(&s)) } {
+            // (a staff member's job list too, night 16; at the page's left only: a club's staff
+            // list has the roles in its right column, all lit as picked)
             fill(x1 - 12, y1, x2, y2 + 1, SELECTED);
             fill(x1 - 12, y1 + 3, x1 - 9, y2 - 2, GOLD);
             colour = colour & !0xffff | rgb(GOLD) as u32;
@@ -2293,6 +2307,7 @@ fn text_box_hooked(x1: i32, y1: i32, x2: i32, y2: i32, flags: u32, mut font: u32
                         bar_of(x1, y1, x2, y2, v, attribute_number(s));
                         VALUE_CELL = x2 - x1;
                         colour = white; // the text goes on the bar, centred as the game has it
+                        BAR_SHADOW = true; // (white on a light bar's end, "14" hardly read: night 16)
                     }
                     Cell::Form(games) => {
                         let (gap, n) = (4, games.len() as i32);
@@ -2324,6 +2339,16 @@ fn text_box_hooked(x1: i32, y1: i32, x2: i32, y2: i32, flags: u32, mut font: u32
                 let colour = if flags & 0x20 != 0 { rgb([0x5a, 0x60, 0x68]) as u32 } else { colour };
                 sidebar_item(x1, y1, x2, y2, font, colour, t);
                 return;
+            }
+            // the bar's match tile, "Nottm Forest v / West Ham": its first line ran past the tile
+            // (night 16): a size each side fits in
+            if on(MENU_FIXES) && x2 <= bar_end(sw) && y2 < sh * 15 / 100 {
+                if let Some(at) = t.windows(3).position(|w| w == b" v ") {
+                    for part in [&t[..at + 2], &t[at + 3..]] {
+                        let c = std::ffi::CString::new(part).unwrap_or_default();
+                        font = fit_font(font, c.as_ptr(), x2 - x1 - 8);
+                    }
+                }
             }
             if on(MENU_FIXES) && x2 <= bar_end(sw) && y1 > sh * 15 / 100 && !t.is_empty() && !t.iter().any(|c| c.is_ascii_digit()) {
                 // the menu bar: one size for all its items, the largest every word fits in
@@ -2431,6 +2456,10 @@ fn text_box_hooked(x1: i32, y1: i32, x2: i32, y2: i32, flags: u32, mut font: u32
             }
             _ => colour,
         };
+        if std::mem::take(&mut BAR_SHADOW) {
+            // a value on its bar: a dark shadow under the white number, readable on any bar colour
+            game::<extern "C" fn(i32, i32, i32, i32, u32, u32, u32, *const i8, i32)>(TEXT_BOX_ORIG)(x1 + 1, y1 - lift + 1, x2 + 1, y2 - lift + 1, flags, font, colour & !0xffff | rgb([0x10, 0x12, 0x16]) as u32, text, caret);
+        }
         game::<extern "C" fn(i32, i32, i32, i32, u32, u32, u32, *const i8, i32)>(TEXT_BOX_ORIG)(x1, y1 - lift, x2, y2 - lift, flags, font, colour, text, caret);
         if !in_title && x1 > (t.0 + t.2) / 2 && x2 <= t.2 && y1 >= t.1 && y2 <= (t.1 + t.3) / 2 && (text.is_null() || std::ffi::CStr::from_ptr(text).to_bytes().trim_ascii() != EXPORT_LABEL) {
             // a dropdown in the bar's right half (Print, Action): the right crest stays left of it
@@ -2730,10 +2759,14 @@ unsafe fn font_up(font: u32, text: *const i8, width: i32, height: i32, steps: u3
 unsafe fn roomier_font(x1: i32, y1: i32, x2: i32, y2: i32, flags: u32, font: u32, text: *const i8, caret: i32) -> u32 {
     // (a match screen: only its tab rows, Match Overview / Player Ratings, as every other
     // screen's tabs; they were a size smaller than the rest, night 14)
-    let tab = y2 - y1 >= 50 && x2 - x1 >= 250 && flags & 4 != 0;
+    // (and the live tactics' tabs, 240 wide, and its dropdown row: "Overview" font 2 by "With
+    // Ball" font 1, all a size under the tactics screen before the match, night 16)
+    let tab = (y2 - y1 >= 50 && x2 - x1 >= 250 && flags & 4 != 0) || (LIVE_TACTICS && y2 - y1 >= 30 && x2 - x1 >= 150 && flags & 4 != 0);
     if !on(BIGGER_TEXT) || text.is_null() || caret >= 0 || ((MATCH || LIVE_TACTICS) && !tab) || screen().0 < 1280 || x1 < TITLE.0 || y1 < TITLE.3 {
         return font;
     }
+    // (one size for the row: the picked tab came font 2, the others 1)
+    let font = if LIVE_TACTICS && font >> 16 == 0xffff { font.max(0xffff0002) } else { font };
     // a label's row ("  Nation", "  Andy Lowe"): its wide value cell in the label's size, not two
     // sizes under it (Finances & Info, night 14)
     static mut ROW_LABEL: (i32, i32, i32, u32) = (i32::MIN, 0, 0, 0);
@@ -6220,7 +6253,10 @@ unsafe fn key_stats(x1: i32, x2: i32, font: u32) {
     let (by1, by2) = (mid, mid + (bottom - mid) * 55 / 100);
     let split = bx1 + (bx2 - bx1) * p / 100;
     let colour = side_colour;
-    let (home, mut away) = (colour(0, P1), colour(1, P2));
+    // (a black side, Newcastle or Bournemouth, lifted to a dark grey: a black share vanished on
+    // the dark panel, night 16)
+    let lift = |c: [u8; 3]| if c.iter().map(|&v| v as u32).sum::<u32>() < 120 { [0x4a, 0x4e, 0x56] } else { c };
+    let (home, mut away) = (lift(colour(0, P1)), lift(colour(1, P2)));
     // two sides in one colour (FC United v Dulwich, both red, night 15): the away share lighter,
     // and a dark seam between the shares
     if (0..3).map(|i| (home[i] as i32 - away[i] as i32).abs()).sum::<i32>() < 90 {
@@ -6269,7 +6305,10 @@ unsafe fn timeline(x1: i32, x2: i32, top: i32, font: u32, home: [u8; 3], away: [
     }
     for (m, label) in [(0, "0"), (45, "HT"), (end, if end == 90 { "90" } else { "120" })] {
         fill(at(m) - 1, cy - 6, at(m) + 1, cy + 7, [0xc8, 0xcd, 0xd4]);
-        text_at(at(m), cy + 7, cy + 7 + lh, font, GREY, label.as_bytes(), 1);
+        // (not under an away goal's dot there: a goal at 90 hid the axis "90" in a muddle, night 16)
+        if !TIMELINE_GOALS.iter().any(|g| !g.0 && (at(g.1) - at(m)).abs() < r * 2 + text_width(font, label.as_bytes()) / 2 + 4) {
+            text_at(at(m), cy + 7, cy + 7 + lh, font, GREY, label.as_bytes(), 1);
+        }
     }
     // red cards: a small card standing on the line on the side it went to, under the goals' dots
     for &(is_home, minute) in TIMELINE_CARDS.iter() {

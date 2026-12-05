@@ -611,17 +611,20 @@ unsafe fn draw() {
     }
     // the last six results at the bottom
     text_at(x1 + m, by - line - 4, by - 4, f2, GOLD, b"LAST SIX", 0);
+    // (the six pills within the left column, so RISERS / FALLERS starts on the right column's
+    // line; they ran into it, night 16)
+    let pw = (line * 3).min((sx - x1 - m - 12 - 5 * 8) / 6).max(line * 2);
     for (k, r) in card.last.iter().enumerate() {
-        let px = x1 + m + k as i32 * (line * 3 + 8);
-        pill(px, by, px + line * 3, by + line, form::colour(r.2));
+        let px = x1 + m + k as i32 * (pw + 8);
+        pill(px, by, px + pw, by + line, form::colour(r.2));
         // (1680: f3, f1 was tiny in these pills; user 2026-11-13 polish)
-        text_at(px + line * 3 / 2, by, by + line, if small_screen() { f1 } else { f3 }, white, format!("{}-{}", r.0, r.1).as_bytes(), 1);
+        text_at(px + pw / 2, by, by + line, if small_screen() { f1 } else { f3 }, white, format!("{}-{}", r.0, r.1).as_bytes(), 1);
     }
     // RISERS / FALLERS beside the last six, in the bottom row's free right half (user 2026-11-22:
     // the key attributes' change over the season, `diary::movers`; HONOURS keeps its rows)
     // (right of the last pill: six pills run past sx at 1680 and the names were drawn over them,
     // FC United 2026-27 season card, 2026-11-24)
-    let rx = sx.max(x1 + m + card.last.len() as i32 * (line * 3 + 8) + 12);
+    let rx = sx.max(x1 + m + card.last.len() as i32 * (pw + 8) + 12);
     if !card.movers.is_empty() && rx + text_width(f2, b"RISERS / FALLERS") <= x2 - m {
         text_at(rx, by - line - 4, by - 4, f2, GOLD, b"RISERS / FALLERS", 0);
         let mut x = rx;
