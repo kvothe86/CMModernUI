@@ -259,6 +259,12 @@ extern "C" fn panel(x1: i32, y1: i32, x2: i32, y2: i32, mut flags: u32, mut colo
         }
         // the tactics pitch as mike_appguy has it: dark striped grass, white lines, shirts
         let low = colour & 0xffff;
+        // out of work, the manager's own screens have the game's pale grey band and a grey title
+        // (no club colours): the theme's black band, the title light in the text hook (2026-12-05)
+        if on(THEME_ON) && is_colour(low, 0xc618) && is_title_bar(TITLE, (x1, y1, x2, y2), screen()) && human_club_ptr().is_none() {
+            colour = colour & !0xffff | rgb([0x10, 0x12, 0x14]) as u32;
+            NO_CLUB_BAND = (x1, y1, x2, y2);
+        }
         if on(TACTICS_PITCH) && flags == 0x30 && is_colour(low, 0x0200) && x2 - x1 > sx(400) {
             PITCH = (x1, y1, x2, y2);
             if live_engine().is_some() {
@@ -1726,9 +1732,16 @@ extern "C" fn text_box(x1: i32, y1: i32, x2: i32, y2: i32, flags: u32, font: u32
 static mut ROWS_IN: Vec<(i32, i32, u32)> = Vec::new();
 /// The next text drawn is a value on its bar: a dark shadow under it.
 static mut BAR_SHADOW: bool = false;
+/// The title band last drawn black for a manager out of work (`panel`).
+static mut NO_CLUB_BAND: (i32, i32, i32, i32) = (0, 0, -1, -1);
 fn text_box_hooked(x1: i32, y1: i32, x2: i32, y2: i32, flags: u32, mut font: u32, mut colour: u32, text: *const i8, caret: i32) {
     unsafe {
         BAR_SHADOW = false;
+        // the title on an out-of-work band made black (`panel`): light, not the game's grey
+        let n = NO_CLUB_BAND;
+        if colour & 0xffff == 0x8410 && x1 >= n.0 && x2 <= n.2 && y1 >= n.1 && y2 <= n.3 && human_club_ptr().is_none() {
+            colour = colour & !0xffff | rgb([0xf4, 0xf4, 0xf4]) as u32;
+        }
         // a confirm question ("Submit new squad number changes ?") the game sets left in a box
         // centred on the page: each sat at another place left of the middle; centred (night 16)
         // (and a notice, "Lewis Orford is injured, and is unavailable for this match.": the game
@@ -2782,10 +2795,12 @@ unsafe fn roomier_font(x1: i32, y1: i32, x2: i32, y2: i32, flags: u32, font: u32
     if (y1, y2) == (STATS_ROW.0, STATS_ROW.1) && font >> 16 == 0xffff && font < STATS_ROW.2 {
         return font_up(font, text, x2 - x1 - 4, y2 - y1, STATS_ROW.2 - font, STATS_ROW.2 & 0xffff);
     }
-    if flags & 0xf == 1 && s.starts_with(b"  ") && !s.starts_with(b"     ") {
-        ROW_LABEL = (y1, y2, x2, font);
-    } else if flags & 0xf == 1 && (y1, y2) == (ROW_LABEL.0, ROW_LABEL.1) && x1 >= ROW_LABEL.2 && x2 - x1 > 200 && font >> 16 == 0xffff && font < ROW_LABEL.3 {
+    // (the value first: Team Instructions' takers "  A.Coman", font 2 by " Free Kicks (L)" font 3,
+    // start with two spaces themselves; its labels one, in rows 49 high, 2026-12-05)
+    if flags & 0xf == 1 && (y1, y2) == (ROW_LABEL.0, ROW_LABEL.1) && x1 >= ROW_LABEL.2 && x2 - x1 > 200 && font >> 16 == 0xffff && font < ROW_LABEL.3 {
         return font_up(font, text, x2 - x1 - 4, y2 - y1, ROW_LABEL.3 - font, ROW_LABEL.3 & 0xffff);
+    } else if flags & 0xf == 1 && (s.starts_with(b"  ") || (y2 - y1 >= 40 && s.starts_with(b" "))) && !s.starts_with(b"     ") {
+        ROW_LABEL = (y1, y2, x2, font);
     }
     // a list row's small cells (a club "FC United", a table's numbers) a size nearer its name
     // when that is two sizes over them (as they fit; night 14)

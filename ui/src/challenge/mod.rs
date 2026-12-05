@@ -815,6 +815,12 @@ unsafe fn humans() -> Vec<(usize, String)> {
     human_staff().into_iter().map(|s| (s, name(s))).collect()
 }
 
+/// The club a manager was last hired at (his job history), 0 for none: what a manager out of work
+/// still follows (the Ceefax index's leagues).
+pub unsafe fn last_club(staff: usize) -> usize {
+    facts_of(staff).1.iter().rev().find(|j| j.hired).map_or(0, |j| j.club)
+}
+
 /// A manager's history, oldest first, and his jobs at clubs.
 unsafe fn facts_of(staff: usize) -> (Vec<Fact>, Vec<Job>) {
     let (mut facts, mut jobs) = (Vec::new(), Vec::new());

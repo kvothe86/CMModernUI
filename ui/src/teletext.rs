@@ -175,7 +175,10 @@ fn title(colour: u8, words: &str) -> Vec<u8> {
 
 /// The human managers' leagues, the channel's own first: (competition, its name, a club in it).
 unsafe fn leagues(channel: usize) -> Vec<(usize, String, usize)> {
-    let own = rd::<usize>(rd::<usize>(CHANNEL_MANAGER + 0x300 * channel) + 0x39);
+    let staff = rd::<usize>(CHANNEL_MANAGER + 0x300 * channel);
+    let own = rd::<usize>(staff + 0x39);
+    // (out of work: his last club's league, not an index of nothing, 2026-12-05)
+    let own = if readable(own, 0x5b) || !readable(staff, 0x6e) { own } else { challenge::last_club(staff) };
     let mut clubs: Vec<usize> = vec![own];
     clubs.extend(challenge::human_list().iter().map(|h| rd::<usize>(h.0 + 0x39)));
     let mut out: Vec<(usize, String, usize)> = Vec::new();

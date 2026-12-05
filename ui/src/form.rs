@@ -286,12 +286,12 @@ pub unsafe fn mini(club: usize, cx: i32, y1: i32, y2: i32) {
     }
 }
 
-/// The next five fixtures as difficulty chips (switch `next_five`, night 15), in the band's right
+/// The next five fixtures as chips (switch `next_five`, night 15; one neutral colour), in the band's right
 /// half: from `cx` (the band's centre) to `x2`, y1..y2.
 /// Chips go right of the form pills, stopping short of the right-hand logo.
 pub unsafe fn next_five(club: usize, cx: i32, x2: i32, y1: i32, y2: i32) {
     #[allow(static_mut_refs)]
-    static mut KEPT: Vec<(i32, i32, std::time::Instant, Vec<(Vec<u8>, bool, bool, usize)>)> = Vec::new(); // (club, day, asked) -> chips (20 s: a match played today drops out): short, home, cup, level
+    static mut KEPT: Vec<(i32, i32, std::time::Instant, Vec<(Vec<u8>, bool, bool)>)> = Vec::new(); // (club, day, asked) -> chips (20 s: a match played today drops out): short, home, cup
     let (table, h) = (rd::<usize>(CLUB_TABLE), y2 - y1);
     if remote::CLIENT || h < 8 || club < table || !readable(club, 0x90) {
         return;
@@ -304,7 +304,6 @@ pub unsafe fn next_five(club: usize, cx: i32, x2: i32, y1: i32, y2: i32) {
     if !kept.iter().any(|k| k.0 == index && k.1 == today && k.2.elapsed().as_secs() < 20) {
         let end = if day + 90 >= 366 { (day + 90 - 366, year + 1) } else { (day + 90, year) };
         let own_league = rd::<i32>(club + 0x57);
-        let own_place = challenge::league_place(club);
         let mut chips = Vec::new();
         for f in fixtures(index, (day, year), end) {
             if f.score.is_some() || is_friendly(f.comp) || comp_name(f.comp).starts_with(b"Reserve") || f.date.1 * 366 + f.date.0 < today {
@@ -315,23 +314,12 @@ pub unsafe fn next_five(club: usize, cx: i32, x2: i32, y1: i32, y2: i32) {
             if opp < 0 || !readable(o, 0x90) {
                 continue;
             }
-            // difficulty: places when both sit in one league table, else reputation (club +0x80)
-            let level = match (own_place, challenge::league_place(o)) {
-                (Some((a, n)), Some((b, _))) if rd::<i32>(o + 0x57) == own_league => {
-                    let d = b - a; // positive: the opponent is lower down
-                    if d >= n / 4 { 0 } else if d > -(n / 4) { 1 } else if d > -(n / 2) { 2 } else { 3 }
-                }
-                _ => {
-                    let d = rd::<i16>(o + 0x80) as i32 - rd::<i16>(club + 0x80) as i32;
-                    if d >= 1000 { 0 } else if d > -1000 { 1 } else if d > -2500 { 2 } else { 3 }
-                }
-            };
             let mut s = game_text(o + 0x38, 26);
             if s.is_empty() {
                 s = game_text(o + 4, 51);
             }
             let s: Vec<u8> = s.iter().take(3).map(|b| b.to_ascii_uppercase()).collect();
-            chips.push((s, home, f.comp != own_league, level));
+            chips.push((s, home, f.comp != own_league));
             if chips.len() >= 5 {
                 break;
             }
@@ -348,14 +336,16 @@ pub unsafe fn next_five(club: usize, cx: i32, x2: i32, y1: i32, y2: i32) {
     let font = SMALL_FONT.unwrap_or(0xffff0001);
     let mut x = cx + (pills * (w + gap) - gap) / 2 + 12;
     let stop = x2 - h * 4;
-    for (s, home, cup, level) in k.2.iter() {
+    for (s, home, cup) in k.2.iter() {
         let mut label = s.clone();
         label.extend_from_slice(if *home { b" h" } else { b" a" });
         let cw = text_width(font, &label) + 10;
         if x + cw > stop {
             break;
         }
-        let c = [[0x2e, 0x9e, 0x5b], [0x5a, 0x6b, 0x7d], [0xd9, 0x8a, 0x1c], [0xc0, 0x39, 0x2b]][*level];
+        // (one neutral colour: green / grey / red difficulty read as results beside the form
+        // pills, user 2026-12-05)
+        let c = [0x3a, 0x40, 0x4a];
         if *cup {
             pill(x, y1, x + cw, y2, [0xe0, 0xb0, 0x30]); // gold top edge: the chip sits 2 px lower
             pill(x, y1 + 2, x + cw, y2, c);
