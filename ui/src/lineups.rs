@@ -192,7 +192,7 @@ pub(crate) unsafe fn run_for(code: u32, club: usize, labels: &[Vec<u8>], unavail
             fixed
         }
     };
-    Some(match assistant::fill_team(club, labels, unavailable, fixed) {
+    Some(match assistant::fill_team(assistant::Mode::Best, club, labels, unavailable, fixed, None) {
         Some((ins, _, n)) => ([n, to_latin1(&note)].concat(), ins.len()),
         None => (b"No assistant to fill the team.".to_vec(), 0),
     })

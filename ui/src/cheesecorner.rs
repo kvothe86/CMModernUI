@@ -150,12 +150,18 @@ unsafe fn load() {
     }
     REPORTS.clear();
     LAST = 0;
-    let text = std::fs::read_to_string(&file).unwrap_or_default();
+    // (the other human managers' numbers too, as `staff::load`: a network game's number changes
+    // as friends join, night 17)
+    let others = challenge::game_numbers().into_iter().filter(|&g| g != game).map(|g| format!("cmui_cheesecorner_{g:08x}.txt"));
+    let text: String = std::iter::once(file.clone()).chain(others).map(|f| std::fs::read_to_string(f).unwrap_or_default()).collect::<Vec<_>>().join("\n");
     for l in text.lines() {
         if let Some(v) = l.strip_prefix("LAST\t") {
-            LAST = v.parse().unwrap_or(0);
+            LAST = LAST.max(v.parse().unwrap_or(0));
         } else if let Some((n, t)) = l.split_once('\t') {
-            if let Ok(n) = n.parse() {
+            if let Ok(n) = n.parse::<u32>() {
+                if REPORTS.iter().any(|r| r.0 == n) {
+                    continue;
+                }
                 REPORTS.push((n, t.replace('|', "\n")));
             }
         }

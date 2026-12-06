@@ -383,7 +383,7 @@ unsafe fn row_crest(head: &[u8]) -> Option<Vec<u8>> {
     if let Some((_, k)) = ROW_CRESTS.iter().find(|r| r.0 == head) {
         return k.clone();
     }
-    let k = crests_named(head).into_iter().next();
+    let k = crate::own_story_crest(head).or_else(|| crests_named(head).into_iter().next());
     if ROW_CRESTS.len() > 300 {
         ROW_CRESTS.clear();
     }

@@ -494,6 +494,7 @@ extern "C" fn panel(x1: i32, y1: i32, x2: i32, y2: i32, mut flags: u32, mut colo
                     put(*dx1 + 12, *dy1, *dx2, *dy2, 0x9, *font, LIGHT, &latin1(&news::short_date(date)));
                 }
                 SELECTED_ROW = (y1, date.clone(), Vec::new());
+                SELECTED_FRESH = true;
             }
         }
     }
@@ -765,6 +766,8 @@ static mut NEWS_DATE: Option<(i32, i32, i32, i32, Vec<u8>, u32)> = None;
 pub(crate) static mut DATE_X: (i32, i32) = (i32::MIN, 0);
 /// The selected news row: y, date, headline.
 static mut SELECTED_ROW: (i32, Vec<u8>, Vec<u8>) = (i32::MIN, Vec::new(), Vec::new());
+/// The row being drawn is the selected one: its box came after its date cell.
+static mut SELECTED_FRESH: bool = false;
 /// The story on the news screen this frame: header box, headline, date, font, story text.
 static mut STORY: Option<((i32, i32, i32, i32), Vec<u8>, Vec<u8>, u32, Vec<u8>)> = None;
 
@@ -809,18 +812,11 @@ static mut STORY_CREST: Option<(Vec<u8>, Option<Vec<u8>>)> = None;
 /// name ("Dutch Premier Division"); else the first crest named (`crest_named`); else, when it
 /// mentions the human manager or one of his players, his club's.
 #[allow(static_mut_refs)]
-unsafe fn story_crest(head: &[u8], body: &[u8]) -> Option<Vec<u8>> {
-    if let Some((h, key)) = &STORY_CREST {
-        if h.as_slice() == head {
-            return key.clone();
-        }
-    }
-    let words = ["League", "Division", "Cup", "Championship", "Trophy", "Shield", "Award", "Player of", "Manager of", "Team of", "draw", "Final", "Round", "Group", "Phase", "title", "champions", "promot", "relegat", "Association", "FA "];
-    let about_comp = words.iter().any(|w| head.windows(w.len()).any(|x| x.eq_ignore_ascii_case(w.as_bytes())));
-    let is_comp = |k: &[u8]| !k.starts_with(b"flag:") && club_named(k).is_none();
-    let mut key = None;
-    // the board's mood and the own scouts' reports are about the human's own club ("Board
-    // delighted after Liverpool game" is PSV's board; "Oceanic search completed" his scout)
+/// The board's mood and the own scouts' reports are about the human's own club ("Board
+/// delighted after Liverpool game" is PSV's board; "Oceanic search completed" his scout).
+/// The news list row asks this too: it showed Middlesbrough for "Board unhappy after
+/// Middlesbrough defeat" while the story header showed Newcastle (night 17).
+unsafe fn own_club_story(head: &[u8]) -> bool {
     let has = |w: &[u8]| head.windows(w.len()).any(|x| x.eq_ignore_ascii_case(w));
     // (whole words: not "aboard", "dashboard")
     let has_word = |w: &[u8]| {
@@ -835,15 +831,38 @@ unsafe fn story_crest(head: &[u8], body: &[u8]) -> Option<Vec<u8>> {
     // search only when the headline names no club, "Chelsea chairman ...")
     // (a staff member's monthly report is the club's own too: a client took the first club its
     // text names, Galatasaray for the scout, the youth coach's old club; night 12)
-    let staff_report = has(b"monthly report - ");
-    let own = staff_report || has_word(b"board") || ((has_word(b"chairman") || has(b"search completed")) && crests_named(head).is_empty());
-    if own {
-        key = human_club().map(|(club, _)| club).filter(|c| has_crest(c));
+    has(b"monthly report - ") || has_word(b"board") || ((has_word(b"chairman") || has(b"search completed")) && crests_named(head).is_empty())
+}
+
+/// The crest of the human's own club when a headline is about it (`own_club_story`).
+unsafe fn own_story_crest(head: &[u8]) -> Option<Vec<u8>> {
+    own_club_story(head).then(|| human_club().map(|(club, _)| club).filter(|c| has_crest(c))).flatten()
+}
+
+unsafe fn story_crest(head: &[u8], body: &[u8]) -> Option<Vec<u8>> {
+    if let Some((h, key)) = &STORY_CREST {
+        if h.as_slice() == head {
+            return key.clone();
+        }
     }
+    let words = ["League", "Division", "Cup", "Championship", "Trophy", "Shield", "Award", "Player of", "Manager of", "Team of", "draw", "Final", "Round", "Group", "Phase", "title", "champions", "promot", "relegat", "Association", "FA "];
+    let about_comp = words.iter().any(|w| head.windows(w.len()).any(|x| x.eq_ignore_ascii_case(w.as_bytes())));
+    let is_comp = |k: &[u8]| !k.starts_with(b"flag:") && club_named(k).is_none();
+    let mut key = own_story_crest(head);
     // ("European qualifiers decided": the first competition's logo, not the first club's crest)
     if (about_comp || news::qualifiers(head)) && key.is_none() {
-        key = [head, body].iter().find_map(|t| crests_named(t).into_iter().find(|k| is_comp(k)));
+        // (a network client: a name the host has not answered for yet is no competition yet;
+        // "Villa Park, Birmingham" gave a cup win Birmingham's crest for good, night 17)
+        let names: Vec<Vec<u8>> = [head, body].iter().flat_map(|t| crests_named(t)).collect();
+        if remote::CLIENT && names.iter().any(|k| !k.starts_with(b"flag:") && remote::get(&[b"C", k.as_slice()].concat()).is_none()) {
+            return None;
+        }
+        key = names.into_iter().find(|k| is_comp(k));
     }
+    // (a client's pick made without the host's links: not kept, the host's display may not have
+    // held the story yet when it was asked; "Kostoulas transfer speculation" got Feyenoord for
+    // good, night 17)
+    let mut provisional = false;
     if key.is_none() {
         // the story's own links (who it is really about: two players can share a name, a player
         // can be called like a club); a network client asks the host, whose display holds them,
@@ -852,14 +871,32 @@ unsafe fn story_crest(head: &[u8], body: &[u8]) -> Option<Vec<u8>> {
         key = if remote::CLIENT {
             match ask_host(&[b"Y", head, b"\0", text].concat()) {
                 None => return None,
-                Some(v) => (!v.is_empty()).then_some(v),
+                Some(v) => {
+                    provisional = v.is_empty();
+                    (!v.is_empty()).then_some(v)
+                }
             }
         } else {
             story_link_crest(channel(), head, text)
         };
     }
     if key.is_none() {
-        key = crests_named(head).into_iter().next().or_else(|| crests_named(body).into_iter().next());
+        // (a story not about a competition: a club before the longer cup name, "Caio Felipe
+        // injured ... Newcastle's 3-1 English FA Cup win" got the FA Cup logo on a client, night 17)
+        // (and the club the text names first, not the longest name: a client's links come
+        // without their words, the host can't tell; Kostoulas' move got Feyenoord, night 17)
+        // (a name after "de", "of", "and" ... is the end of a longer one: "Sporting Clube de
+        // Portugal" is no story about Portugal)
+        let at = |t: &[u8], k: &[u8]| match t.windows(k.len()).position(|w| w == k) {
+            Some(i) if [&b"de "[..], b"of ", b"and ", b"du ", b"la ", b"del "].iter().any(|c| t[..i].ends_with(c)) => usize::MAX,
+            Some(i) => i,
+            None => usize::MAX,
+        };
+        let pick = |t: &[u8]| {
+            let v = crests_named(t);
+            if about_comp { v.into_iter().next() } else { v.iter().filter(|k| !is_comp(k)).min_by_key(|k| at(t, k)).cloned().or_else(|| v.into_iter().next()) }
+        };
+        key = pick(head).or_else(|| pick(body));
     }
     if key.is_none() {
         // about the human's club without naming it: his name or a player of his
@@ -878,7 +915,7 @@ unsafe fn story_crest(head: &[u8], body: &[u8]) -> Option<Vec<u8>> {
             }
         }
     }
-    STORY_CREST = Some((head.to_vec(), key.clone()));
+    STORY_CREST = (!provisional).then(|| (head.to_vec(), key.clone()));
     key
 }
 
@@ -938,12 +975,17 @@ unsafe fn crests_named(text: &[u8]) -> Vec<Vec<u8>> {
     let mut found = Vec::new();
     for text in [text] {
         let words: Vec<&[u8]> = text.split(|&c| c == b' ').map(|w| w.trim_ascii_end().trim_ascii_end()).collect();
-        let words: Vec<&[u8]> = words.iter().map(|w| w.strip_suffix(b",").or(w.strip_suffix(b".")).or(w.strip_suffix(b"'s")).unwrap_or(w)).collect();
+        // (an abbreviation keeps its last dot: "Q.P.R. appoint ..." found no crest as "Q.P.R", night 17)
+        let words: Vec<&[u8]> = words.iter().map(|w| w.strip_suffix(b",").or(w.strip_suffix(b".").filter(|s| !s.contains(&b'.'))).or(w.strip_suffix(b"'s")).unwrap_or(w)).collect();
+        // (a word inside a league's name is no club: "New Southern Premier Central record" showed
+        // Rosario Central's crest, night 17)
+        let league = |w: Option<&&[u8]>| w.is_some_and(|w| [&b"Premier"[..], b"League", b"Division", b"Southern", b"Northern", b"Isthmian", b"Conference"].contains(w));
         for n in (1..=5).rev() {
-            for run in words.windows(n) {
+            for (i, run) in words.windows(n).enumerate() {
                 if run.iter().all(|w| w.first().is_some_and(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || *c == b'&')) {
                     let key = run.join(&b' ');
-                    if key.len() >= 3 && has_crest(&key) && !found.contains(&key) {
+                    let in_league = (i > 0 && league(words.get(i - 1))) || league(words.get(i + n));
+                    if key.len() >= 3 && !in_league && has_crest(&key) && !found.contains(&key) {
                         found.push(key);
                     }
                 }
@@ -958,7 +1000,7 @@ unsafe fn crests_named(text: &[u8]) -> Vec<Vec<u8>> {
 unsafe fn story_header(rect: (i32, i32, i32, i32), head: &[u8], date: &[u8], font: u32, body: &[u8]) {
     let (x1, y1, x2, y2) = rect;
     if trace() {
-        log(&format!("story header {rect:?} {:?}", latin1(head)));
+        log(&format!("story header {rect:?} {:?} respond {:?} list {}", latin1(head), inbox::respond().map(|r| (r.0, latin1(&r.1), r.2)), news::list_now()));
     }
     // the story text was moved down by STORY_SHIFT: the header takes that room too
     let y2 = y2 + story_shift(rect);
@@ -1737,6 +1779,13 @@ static mut NO_CLUB_BAND: (i32, i32, i32, i32) = (0, 0, -1, -1);
 fn text_box_hooked(x1: i32, y1: i32, x2: i32, y2: i32, flags: u32, mut font: u32, mut colour: u32, text: *const i8, caret: i32) {
     unsafe {
         BAR_SHADOW = false;
+        // a hidden tab's grey label the game puts in the box of the tab drawn just before it: the
+        // tactics' Last Match view drew "With Ball" over "Overview" (night 17)
+        static mut LAST_TAB: (i32, i32, i32, i32) = (0, 0, -1, -1);
+        if flags & 0x2c == 0x2c && (x1, y1, x2, y2) == LAST_TAB && y2 - y1 >= 30 {
+            return;
+        }
+        LAST_TAB = if flags & 0x2f == 0xc && !text.is_null() { (x1, y1, x2, y2) } else { (0, 0, -1, -1) };
         // the title on an out-of-work band made black (`panel`): light, not the game's grey
         let n = NO_CLUB_BAND;
         if colour & 0xffff == 0x8410 && x1 >= n.0 && x2 <= n.2 && y1 >= n.1 && y2 <= n.3 && human_club_ptr().is_none() {
@@ -1856,6 +1905,9 @@ fn text_box_hooked(x1: i32, y1: i32, x2: i32, y2: i32, flags: u32, mut font: u32
             if on(NEWS) && (is_news_date(t) || (dotted_date(t) && (news::list_shown() || date_column))) {
                 let small = smaller(font, 2); // (also on a first draw, before any stats table)
                 NEWS_DATE = Some((x1, y1, x2, y2, t.to_vec(), small));
+                // (a row's date cell comes first, then the selection's box when it is the selected
+                // one, then its headline: `SELECTED_FRESH`)
+                SELECTED_FRESH = false;
                 fill(x1, y1, x2 + 1, y2, AREA);
                 // (the inbox draws the date at the row's right, `news::inbox_row`)
                 if !inbox::active() {
@@ -1864,7 +1916,9 @@ fn text_box_hooked(x1: i32, y1: i32, x2: i32, y2: i32, flags: u32, mut font: u32
                 return;
             }
             #[allow(static_mut_refs)]
-            if y1 == SELECTED_ROW.0 && x1 > NEWS_DATE.as_ref().map_or(i32::MAX, |d| d.2) {
+            // (the selected row scrolled away: another row at its height is not it; it took the
+            // title, and the story fell back to the game's look, night 17)
+            if y1 == SELECTED_ROW.0 && SELECTED_FRESH && x1 > NEWS_DATE.as_ref().map_or(i32::MAX, |d| d.2) {
                 SELECTED_ROW.2 = t.to_vec();
             }
             // (the inbox's story column is narrower: the game cuts a long title, "... for van den")
@@ -1884,6 +1938,9 @@ fn text_box_hooked(x1: i32, y1: i32, x2: i32, y2: i32, flags: u32, mut font: u32
             #[allow(static_mut_refs)]
             if on(NEWS) && !t.is_empty() && story_title && y2 - y1 > sy(40) && (y1 > SELECTED_ROW.0 || inbox::in_story(x1)) {
                 STORY = Some((LAST_DARK, SELECTED_ROW.2.clone(), SELECTED_ROW.1.clone(), font, Vec::new()));
+                // (the header's own button comes after the title when there still is one: an
+                // offered contract's stayed gold, night 17)
+                inbox::GAME_BUTTON = None;
                 return;
             }
             if on(NEWS) && news::row(x1, y1, x2, y2, font, colour, t) {
@@ -1905,6 +1962,12 @@ fn text_box_hooked(x1: i32, y1: i32, x2: i32, y2: i32, flags: u32, mut font: u32
             // (a dropdown's row is no story text: a submenu over the story lost its labels to it,
             // "Ligue 3 Coupe de France ..." in the text, its rows the game's plain green, 2026-11-19)
             let menu_text = dropdown && (x1, y1, x2, y2) == ROW_PANEL;
+            // (a button the game puts in the story's header itself, "Offer Contract": the header
+            // painted over it and the signing could not go on, night 17; story_header draws it)
+            if let Some(story) = STORY.as_ref().filter(|s| flags & 0xf == 0xc && !t.is_empty() && x1 > s.0 .0 && y1 >= s.0 .1 && x2 <= s.0 .2 && y2 <= s.0 .3) {
+                inbox::GAME_BUTTON = Some(((x1, y1, x2, y2), t.to_vec(), story.1.clone()));
+                return;
+            }
             if let Some(story) = STORY.as_mut().filter(|s| y1 > s.0 .3 && !menu_text) {
                 if story_len_ok(&story.4) {
                     story.4.extend_from_slice(t);
@@ -2345,7 +2408,9 @@ fn text_box_hooked(x1: i32, y1: i32, x2: i32, y2: i32, flags: u32, mut font: u32
             // (not the date "12.7.26 PM" nor "1/3 Players Waiting": a word of digits with a dot or a
             // slash. Any digit was too much: a manager named "test2" lost his button, drawn in the
             // game's pink, user 2026-11-22)
-            let dated = t.split(|&c| c == b' ' || c == b'\n').any(|w| w.iter().any(u8::is_ascii_digit) && w.iter().any(|&c| c == b'.' || c == b'/'));
+            // (nor a network game's countdown, "5" .. "1" in Continue's place: a small red digit
+            // under no icon, night 17)
+            let dated = t.iter().all(u8::is_ascii_digit) || t.split(|&c| c == b' ' || c == b'\n').any(|w| w.iter().any(u8::is_ascii_digit) && w.iter().any(|&c| c == b'.' || c == b'/'));
             if on(MENU_FIXES) && on(THEME_ON) && x1 <= sx(12).max(16) && x2 <= bar_end(sw) && y1 > sh * 15 / 100 && y2 - y1 > sh * 5 / 100 && !t.is_empty() && !dated {
                 // (flags bit 0x20: a button the game has disabled here, "Add Manager" on the start
                 // screen: dim)
@@ -3370,7 +3435,7 @@ const PL_REPORT: usize = 39; // a signed profit and loss report on the Finances 
 const STADIUM: usize = 40; // the stadium builder: the manager orders works on his ground at the game's prices (`stadium.rs`; needs pl_report, its button sits beside P&L)
 const MUSIC: usize = 41; // menu music and its control at the foot of the menu bar (`music.rs`, Data\cmui_music)
 pub const FANS: usize = 42; // the supporters' mood: a gauge on the club header, the Supporters' Trust's monthly letter, crowds and merchandise move with it (`fans.rs`)
-pub const NEXT_FIVE: usize = 43; // the next five fixtures as difficulty chips on the club header (`form.rs` `next_five`)
+pub const NEXT_FIVE: usize = 43; // retired 2026-12-06 (user): the header's next-five chips are gone; byte kept for the patcher layout
 pub const MILESTONES: usize = 44; // birthdays and club milestones of the human clubs' players as news items (`milestones.rs`)
 const SEARCH_ABILITY: usize = 14;
 const SCOUT_STARS: usize = 15;
@@ -5550,12 +5615,10 @@ unsafe fn league_line() {
         let (py1, py2) = (top + h + 3, (top + h + 3 + bar * 15 / 106).min(t.3 - 3));
         form::mini(club, (x1 + x2) / 2, py1, py2);
     }
-    // the next five fixtures right of centre, the supporters' mood left of it (night 15)
+    // the supporters' mood left of centre (night 15; the next-five chips right of it were taken
+    // out on the user's word, 2026-12-06: switch 43 `next_five` does nothing now)
     if HEADER_PLAIN {
         let (py1, py2) = (top + h + 3, (top + h + 3 + bar * 15 / 106).min(t.3 - 3));
-        if on(NEXT_FIVE) {
-            form::next_five(club, (x1 + x2) / 2, x2, py1, py2);
-        }
         if on(FANS) {
             fans::gauge(club, x1, (x1 + x2) / 2, py1, py2);
         }
@@ -7983,7 +8046,10 @@ unsafe fn host_answer(channel: i16, key: &[u8]) -> Option<Vec<u8>> {
         b'V' => valid_staff(staff).then(|| to_latin1(&money_texts(staff).1)),
         b'A' => (valid_staff(staff) && mapped(*((staff + 0x61) as *const usize), 70)).then(|| attributes(staff).to_vec()),
         b'O' => valid_staff(staff).then(|| positions_text(staff)),
-        b'f' => (0..rd::<i32>(CLUB_COUNT)).contains(&(staff as i32)).then(|| form::results(staff as i32, 5).iter().map(form::Result_::letter).collect()),
+        // (the same letters as the host's own header: no friendlies, night 17)
+        b'f' => (0..rd::<i32>(CLUB_COUNT)).contains(&(staff as i32)).then(|| form::letters_of(staff as i32)),
+        // a human club's supporters' mood (`fans.rs`)
+        b'u' => fans::remote(staff),
         b'h' => valid_staff(staff).then(||scout::hidden_score(staff).map_or(Vec::new(), |v| format!("{v:.1}").into_bytes())),
         b'M' => compare_players(&key[1..]).map(|(a, b)| [le(a), le(b)].concat()),
         b'G' => staff_by_row_name(&key[1..]).map(le),

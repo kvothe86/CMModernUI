@@ -624,7 +624,8 @@ unsafe fn dashboard((x1, y1, x2, y2): Rect, rows: &Lines, facts: &Lines, ranks: 
         let icon = [0xE787, ICON_TROPHY, 0xE821, 0xE7C1][k.min(3)];
         draw_icon(icon, x + tw / 7, y + tiles / 3, tiles / 3, MEDAL);
         let room = tw - tw / 4 - 8;
-        let font = if text_width(f(6), t[2]) <= room { f(6) } else { f(4) };
+        // (down to the label's size before cutting: "Shalva Ogbaidze (31, Cl" on a client, night 17)
+        let font = [6, 4, 3, 2].into_iter().map(|n| f(n)).find(|&g| text_width(g, t[2]) <= room).unwrap_or(f(2));
         text_at(x + tw / 4, y + tiles / 8, y + tiles * 6 / 10, font, INK, &clip_text(font, t[2], room), 0);
         text_at(x + tw / 4, y + tiles * 6 / 10, y + tiles * 9 / 10, f(2), MUTED, t[1], 0);
     }

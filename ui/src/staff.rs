@@ -162,9 +162,14 @@ unsafe fn load() {
         let v: Vec<u8> = t.split(',').filter_map(|x| x.parse().ok()).collect();
         if v.len() == 3 { [v[0], v[1], v[2]] } else { [0x80; 3] }
     };
-    for l in std::fs::read_to_string(&file).unwrap_or_default().lines() {
+    // (a network game's number follows its first human manager, who changes as friends join: the
+    // reports written under another manager's number are read too, after this one's, and new ones
+    // count on past them; a client's January reports were "lost", night 17)
+    let others = challenge::game_numbers().into_iter().filter(|&g| g != game).map(|g| format!("cmui_staff_{g:08x}.txt"));
+    let text: String = std::iter::once(file.clone()).chain(others).map(|f| std::fs::read_to_string(f).unwrap_or_default()).collect::<Vec<_>>().join("\n");
+    for l in text.lines() {
         if let Some(v) = l.strip_prefix("LAST\t") {
-            LAST = v.parse().unwrap_or(0);
+            LAST = LAST.max(v.parse().unwrap_or(0));
             continue;
         }
         // (n, head, face, colours, colours, text[, links "name=id;..."]: the first month's have none)
@@ -176,6 +181,9 @@ unsafe fn load() {
             t.split(';').filter_map(|p| p.rsplit_once('=')).filter_map(|(name, id)| Some((name.to_string(), id.parse().ok()?))).collect()
         });
         if let (Ok(n), Ok(face)) = (f[0].parse(), f[2].parse::<usize>()) {
+            if REPORTS.iter().any(|r| r.n == n) {
+                continue;
+            }
             REPORTS.push(Report { n, head: f[1].into(), face: if face < 9 { face } else { NO_FACE }, colours: [colour(f[3]), colour(f[4])], text: f[5].replace('|', "\n"), links });
         }
     }

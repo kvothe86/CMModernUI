@@ -59,6 +59,8 @@ static mut BOTTOM: i32 = 501;
 /// Respond this build: its box (grid units), its label, whether it is a button (the game's text
 /// form, 0x803fd0, is no button).
 static mut RESPOND: Option<((i32, i32, i32, i32), Vec<u8>, bool)> = None;
+/// When Respond was placed (the list's area clears only an older one).
+static mut PLACED: Option<std::time::Instant> = None;
 /// The game's label buffer the build writes Respond's words into.
 const LABEL: usize = 0xde1f64;
 /// The list's columns: date, headline (the game's 1:4 left the headline too little room).
@@ -106,8 +108,14 @@ pub unsafe fn in_story(x: i32) -> bool {
 /// The news' Respond on screen now: its box in pixels, its label, whether it is a button.
 #[allow(static_mut_refs)]
 pub unsafe fn respond() -> Option<((i32, i32, i32, i32), Vec<u8>, bool)> {
-    RESPOND.as_ref().filter(|_| ACTIVE && news::list_now()).map(|r| (px(r.0), r.1.clone(), r.2))
+    let shown = ACTIVE && news::list_now();
+    // (else the game's own button in the header, for the story it was drawn with: pixels)
+    let story = crate::SELECTED_ROW.2.as_slice();
+    RESPOND.as_ref().filter(|_| shown).map(|r| (px(r.0), r.1.clone(), r.2)).or_else(|| GAME_BUTTON.as_ref().filter(|b| shown && b.2 == story).map(|b| (b.0, b.1.clone(), true)))
 }
+
+/// A button the game drew in the story's header itself (its box in pixels, its label, the story).
+pub static mut GAME_BUTTON: Option<((i32, i32, i32, i32), Vec<u8>, Vec<u8>)> = None;
 
 /// The list's row count for its height: rows of ROW grid units (two lines each, the headline and
 /// its category, `news::inbox_row`). The build counts its rows as 0x5a / the font's height (it pads
@@ -138,7 +146,14 @@ extern "thiscall" fn area(this: usize, x1: i32, y1: i32, x2: i32, y2: i32, cols:
         if (x1, x2, cols) == (0x6e, 0x30c, 2) {
             // the list: under the filter row and Teletext / Mark all read (cmui's, `news::mark_button`)
             TOP = y1;
-            RESPOND = None;
+            // (only a Respond of an earlier build: a contract offer's build adds its button before
+            // the list, and the reset here lost "Offer Contract" under the story header, so the
+            // signing could not be finished and Continue stayed grey on a client, night 17)
+            // ponytail: a build is one synchronous call, 50 ms apart means another build
+            #[allow(static_mut_refs)]
+            if PLACED.is_none_or(|t| t.elapsed().as_millis() > 50) {
+                RESPOND = None;
+            }
             let top = TOP + if one_row() { BAR + GAP } else { 2 * (BAR + GAP) };
             rows = list_rows(rows, BOTTOM - top);
             widths = WIDTHS.as_ptr() as usize;
@@ -164,6 +179,9 @@ extern "thiscall" fn area(this: usize, x1: i32, y1: i32, x2: i32, y2: i32, cols:
 #[allow(clippy::too_many_arguments)]
 extern "thiscall" fn item(this: usize, flags: u32, x1: i32, y1: i32, x2: i32, y2: i32, a6: u32, a7: u32, a8: u32, a9: u32, a10: u32, a11: u32, a12: u32, a13: u32, a14: u32, a15: u32, a16: u32, a17: u32, a18: u32) -> i32 {
     unsafe {
+        if trace() {
+            log(&format!("inbox item {x1},{y1}-{x2},{y2} flags {flags:#x}"));
+        }
         let r = if (x1, x2) == (0x6e, 0xeb) { place_respond(true) } else { (x1, y1, x2, y2) };
         game::<extern "thiscall" fn(usize, u32, i32, i32, i32, i32, u32, u32, u32, u32, u32, u32, u32, u32, u32, u32, u32, u32, u32) -> i32>(ADD_ITEM)(this, flags, r.0, r.1, r.2, r.3, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17, a18)
     }
@@ -176,11 +194,15 @@ unsafe fn place_respond(button: bool) -> (i32, i32, i32, i32) {
     let r = if small_screen() { (right().1 - 150, TOP + 8, right().1 - 12, TOP + 27) } else { (right().1 - 150, TOP + 17, right().1 - 12, TOP + 31) };
     let label: Vec<u8> = std::ffi::CStr::from_ptr(LABEL as *const i8).to_bytes().iter().copied().take(40).collect();
     RESPOND = Some((r, label, button));
+    PLACED = Some(std::time::Instant::now());
     r
 }
 
 /// Next Unread (0x28f..0x30c) at the right of the second row; Respond's text forms in the header.
 unsafe fn moved(x1: i32, y1: i32, x2: i32, y2: i32, button: bool) -> (i32, i32, i32, i32) {
+    if trace() {
+        log(&format!("inbox text item {x1},{y1}-{x2},{y2} button {button} label {:?}", latin1(std::ffi::CStr::from_ptr(LABEL as *const i8).to_bytes())));
+    }
     match (x1, x2) {
         (0x28f, 0x30c) if one_row() => (left().1 - NEXT_W1, TOP, left().1, TOP + BAR),
         (0x28f, 0x30c) => (left().1 - NEXT_W, TOP + BAR + GAP, left().1, TOP + 2 * BAR + GAP),

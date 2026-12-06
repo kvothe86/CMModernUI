@@ -9,7 +9,7 @@
 //! Kept per game in `cmui_fans_<game>.txt`: one club a line, tab-separated: club index, mood, the
 //! day (year x 366 + day of the year) of the last result counted, the first average attendance
 //! seen, the month (year x 12 + month) of the last letter, the week (day / 7) of the last drift.
-//! Host only: a network client has no mood and shows no gauge.
+//! Host only: a network client keeps no mood; its gauge asks the host (key 'u').
 use crate::*;
 
 const TODAY: usize = 0xae2c90;
@@ -75,6 +75,16 @@ fn tint(mood: i32) -> [u8; 3] {
     }
 }
 
+/// The host's answer to a client's key 'u' (a club's index): its mood, 4 bytes; empty when none.
+#[allow(static_mut_refs)]
+pub unsafe fn remote(seed: usize) -> Option<Vec<u8>> {
+    if !on(FANS) {
+        return Some(Vec::new());
+    }
+    load();
+    Some(STATE.iter().find(|s| s.seed == seed).map_or(Vec::new(), |s| s.mood.to_le_bytes().to_vec()))
+}
+
 /// What one played match does to the mood.
 fn delta(goals_for: i32, against: i32, home: bool) -> i32 {
     let big = (goals_for - against).abs() >= 3;
@@ -103,7 +113,14 @@ pub unsafe fn merch_share(club: usize) -> i32 {
 /// The club header's mood gauge, drawn in x1..x2 (the band's left half), y1..y2: right-aligned,
 /// ending left of the form pills (centred on x2): FANS, five segments, the mood's word.
 pub unsafe fn gauge(club: usize, x1: i32, x2: i32, y1: i32, y2: i32) {
-    let Some(mood) = mood_of(club) else { return };
+    // (a network client asks the host, which keeps every human club's mood: key 'u', 2026-12-06)
+    let mood = if remote::CLIENT && on(FANS) {
+        let Some(seed) = finreport::seed_of(club) else { return };
+        ask_host(&key(b'u', &[seed as u32])).and_then(|b| Some(i32::from_le_bytes(b.get(..4)?.try_into().ok()?)))
+    } else {
+        mood_of(club)
+    };
+    let Some(mood) = mood else { return };
     let h = y2 - y1;
     if h < 8 {
         return;

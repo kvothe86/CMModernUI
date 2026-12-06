@@ -423,10 +423,13 @@ pub unsafe fn flip(full_frame: bool) {
     // folded: only a note, just under the bar's lowest button: the bar's bottom corner holds the
     // game's "You Have News" / "2/3 Players Waiting" (user 2026-11-25)
     let top = bar.3 + u / 3;
+    // (the game's competition badge sits under the bar from about 815 of 1050: a full in-game bar
+    // left the note on it, Tactics night 17; elsewhere the badge covered it)
+    let room = sh * 805 / 1050;
     if !OPEN.load(Relaxed) {
         let cx = (x1 + x2) / 2;
         let b = (cx - u / 2, top, cx + u / 2, top + u);
-        if b.3 > sh - u * 2 {
+        if b.3 > room {
             return; // no room under the bar's buttons
         }
         BOXES[4] = b;
@@ -436,7 +439,7 @@ pub unsafe fn flip(full_frame: bool) {
     // (open: there too, above the bar's bottom text)
     let y1 = top;
     let y2 = y1 + u * 3 + u / 3;
-    if y2 > sh - u * 2 || x2 - x1 < 3 * u / 2 {
+    if y2 > room || x2 - x1 < 3 * u / 2 {
         return; // no room under the bar's buttons
     }
     fill(x1, y1, x2, y2, [0x1c, 0x20, 0x26]);

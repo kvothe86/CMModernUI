@@ -96,6 +96,22 @@ static mut HOVER: Option<usize> = None;
 static mut NOTE: Vec<u8> = Vec::new();
 /// A choice from the menu, for the club screen's input to carry out.
 static mut PENDING: Option<Mode> = None;
+/// The menu's two ticks (user 2026-12-06): Fill keeps the places the manager filled and picks
+/// only the empty ones (off: the pick writes the whole team); Reserves lets the assistant use
+/// the reserve squad (staff +0x5e bit 2, which the game's own human pick leaves out).
+/// ponytail: kept until the game closes, a file if the user wants them kept
+static mut FILL: bool = false;
+static mut RESERVES: bool = true;
+const TICKS: [&str; 2] = ["Fill", "Reserves"];
+/// A network client's ticks ride on its request code (host: `REQUEST` while it is carried out).
+const FILL_BIT: u32 = 0x1000;
+const NO_RESERVES_BIT: u32 = 0x2000;
+static mut REQUEST: Option<(bool, bool)> = None;
+
+/// The ticks the pick being made uses: (fill, reserves).
+unsafe fn ticks() -> (bool, bool) {
+    REQUEST.unwrap_or((FILL, RESERVES))
+}
 
 // A network client's squad and selection are the host's: its choice goes to the host (request
 // 'H': mode, request number, the players the client sees marked not available), whose club
@@ -161,6 +177,8 @@ pub unsafe fn run_pending(tactics: bool) -> bool {
     }
     let serving = rd::<i16>(SCREEN_MANAGER + 0x382a);
     let Some((channel, code, unavailable, number)) = REMOTE_PENDING.take_if(|p| p.0 == serving) else { return false };
+    REQUEST = Some((code & FILL_BIT != 0, code & NO_RESERVES_BIT == 0));
+    let code = code & 0xfff;
     let manager = rd::<usize>(CHANNEL_MANAGER + 0x300 * channel.max(0) as usize);
     let humans = rd::<usize>(HUMAN_MANAGER);
     let note = if readable(manager, 0x3d) && mapped(humans, 4) {
@@ -185,6 +203,7 @@ pub unsafe fn run_pending(tactics: bool) -> bool {
     } else {
         None
     };
+    REQUEST = None;
     REMOTE_NOTES.retain(|n| n.0 != channel);
     REMOTE_NOTES.push((channel, number, note.unwrap_or_else(|| b"The assistant could not pick a team.".to_vec())));
     true
@@ -193,7 +212,7 @@ pub unsafe fn run_pending(tactics: bool) -> bool {
 /// Client: the request for the host when a choice was made ('H', mode, number, not available).
 #[allow(static_mut_refs)]
 pub unsafe fn client_request() -> Option<Vec<u8>> {
-    let code = CLIENT_SEND.take()?;
+    let code = CLIENT_SEND.take()? | if FILL { FILL_BIT } else { 0 } | if RESERVES { 0 } else { NO_RESERVES_BIT };
     ASKED += 1;
     let mut args = vec![code, ASKED, UNAVAILABLE.len() as u32];
     args.extend(UNAVAILABLE.iter().map(|&s| s as u32));
@@ -205,7 +224,7 @@ pub unsafe fn client_request() -> Option<Vec<u8>> {
 #[allow(static_mut_refs)]
 pub unsafe fn remote_request(channel: i16, args: &[u32]) {
     let (Some(&code), Some(&number), Some(&n)) = (args.first(), args.get(1), args.get(2)) else { return };
-    if (code as usize) >= ITEMS.len() && crate::lineups::action(code).is_none() {
+    if (code & 0xfff) as usize >= ITEMS.len() && crate::lineups::action(code & 0xfff).is_none() {
         return;
     }
     let unavailable = args.iter().skip(3).take(n.min(64) as usize).map(|&s| s as usize).filter(|&s| valid_staff(s)).collect();
@@ -548,7 +567,23 @@ pub unsafe fn flip(full_frame: bool) {
             if k + 1 == menu_len() {
                 fill(r.0, r.3 - 1, r.2, r.3, edge);
             }
-            put(r.0 + 14, r.1, r.2, r.3, 0x9, size, if HOVER == Some(k) { GOLD } else { LIGHT }, name);
+            let ink = if HOVER == Some(k) { GOLD } else { LIGHT };
+            // the ticks: a line above them, a box (gold inside when ticked), the name after it
+            let Some(t) = tick_at(k) else {
+                put(r.0 + 14, r.1, r.2, r.3, 0x9, size, ink, name);
+                continue;
+            };
+            if t == 0 {
+                fill(r.0, r.1, r.2, r.1 + 1, edge);
+            }
+            let ticked = [FILL, RESERVES][t];
+            let (bx, by) = (r.0 + 14, (r.1 + r.3) / 2 - 6);
+            fill(bx, by, bx + 12, by + 12, LIGHT);
+            fill(bx + 1, by + 1, bx + 11, by + 11, [0x1e, 0x23, 0x2a]);
+            if ticked {
+                fill(bx + 3, by + 3, bx + 9, by + 9, GOLD);
+            }
+            put(bx + 20, r.1, r.2, r.3, 0x9, size, ink, name);
         }
     }
     if let (false, Some(t)) = (NOTE.is_empty(), TITLE_BAND) {
@@ -587,7 +622,12 @@ fn item_rect(b: (i32, i32, i32, i32), k: usize) -> (i32, i32, i32, i32) {
 /// team the national pool (`natpool.rs`), and the season review card (the season so far, any
 /// day; night 8).
 unsafe fn menu_len() -> usize {
-    ITEMS.len() + extras().len()
+    ITEMS.len() + extras().len() + TICKS.len()
+}
+
+/// Row `k` of the menu is a tick (0 Fill, 1 Reserves): the last rows.
+unsafe fn tick_at(k: usize) -> Option<usize> {
+    k.checked_sub(ITEMS.len() + extras().len()).filter(|&t| t < TICKS.len())
 }
 
 const POOL_ITEM: &str = "National pool";
@@ -613,9 +653,10 @@ unsafe fn extras() -> Vec<&'static str> {
 
 /// The name of item `k` of the menu.
 unsafe fn item_name(k: usize) -> &'static str {
-    match ITEMS.get(k) {
-        Some(i) => i.1,
-        None => extras().get(k - ITEMS.len()).copied().unwrap_or(""),
+    match (ITEMS.get(k), tick_at(k)) {
+        (Some(i), _) => i.1,
+        (None, Some(t)) => TICKS[t],
+        (None, None) => extras().get(k - ITEMS.len()).copied().unwrap_or(""),
     }
 }
 
@@ -1413,6 +1454,16 @@ pub unsafe fn input(mx: i32, my: i32, released: bool) -> Option<bool> {
         let hover = (0..menu_len()).find(|&k| inside(item_rect(b, k)));
         let changed = hover != HOVER;
         HOVER = hover;
+        // (a tick turns over and the menu stays open)
+        if let (true, Some(t)) = (released, hover.and_then(|k| tick_at(k))) {
+            *(LEFT_CLICK as *mut u32) = 0;
+            if t == 0 {
+                FILL = !FILL;
+            } else {
+                RESERVES = !RESERVES;
+            }
+            return Some(true);
+        }
         if released {
             MENU_OPEN = false;
             HOVER = None;
@@ -1647,6 +1698,10 @@ unsafe fn candidates_in(a: usize, club: usize, comp: usize, fixture: usize, unav
         if !readable(staff, 0x6e) || !plays_for(staff, club) || unavailable.contains(&staff) || banned(staff) || ineligible(staff) {
             continue;
         }
+        // (Reserves unticked: the reserve squad stays out, as the game's own pick for a human)
+        if !ticks().1 && rd::<u8>(staff + 0x5e) & 2 != 0 {
+            continue;
+        }
         let player = ((staff + 0x61) as *const usize).read_unaligned();
         if !readable(player, 70) {
             continue;
@@ -1672,9 +1727,11 @@ unsafe fn candidates_in(a: usize, club: usize, comp: usize, fixture: usize, unav
 /// players can fill first, then swaps while the total gains.
 unsafe fn eleven(eye: &Eye, pool: &[Candidate], starters: &[&[u8]]) -> Vec<Option<usize>> {
     let score = |c: &Candidate, label: &[u8]| eye.score(c, label);
-    let mut order: Vec<usize> = (0..11).collect();
+    // (any number of places: Fill asks for the empty ones only)
+    let n = starters.len();
+    let mut order: Vec<usize> = (0..n).collect();
     order.sort_by_key(|&s| pool.iter().filter(|c| eye.seen_fit(c, starters[s]) >= 15).count());
-    let mut chosen: Vec<Option<usize>> = vec![None; 11];
+    let mut chosen: Vec<Option<usize>> = vec![None; n];
     for &s in &order {
         chosen[s] = (0..pool.len())
             .filter(|i| !chosen.contains(&Some(*i)))
@@ -1682,8 +1739,8 @@ unsafe fn eleven(eye: &Eye, pool: &[Candidate], starters: &[&[u8]]) -> Vec<Optio
     }
     for _ in 0..6 {
         let mut better = false;
-        for s in 0..11 {
-            for t in s + 1..11 {
+        for s in 0..n {
+            for t in s + 1..n {
                 if let (Some(x), Some(y)) = (chosen[s], chosen[t]) {
                     if score(&pool[y], starters[s]) + score(&pool[x], starters[t]) > score(&pool[x], starters[s]) + score(&pool[y], starters[t]) + 0.01 {
                         chosen.swap(s, t);
@@ -1720,7 +1777,11 @@ unsafe fn pick_for(mode: Mode, club: usize, manager: usize, slots: Vec<Vec<u8>>,
     if slots.len() < 11 || !mapped(tactics, 4) {
         return None;
     }
-    let get = game::<extern "thiscall" fn(usize, usize, i32, i32) -> usize>(GET_SLOT);
+    // Fill ticked: the places the manager filled stay, the mode picks the rest
+    if ticks().0 {
+        return fill_team(mode, club, &slots, &unavailable, selection_of(club), ts).map(|r| r.2);
+    }
+    let get =game::<extern "thiscall" fn(usize, usize, i32, i32) -> usize>(GET_SLOT);
     let before: Vec<usize> = (0..11).map(|k| get(tactics, club, k, 0)).collect();
     // (a national team's stand-in judge reads perfectly: the manager cannot hire another)
     let _perfect = scout::perfect_if(national_team(club));
@@ -1949,7 +2010,9 @@ unsafe fn selection_of(club: usize) -> [usize; 20] {
 /// and on the bench by the assistant, and the note. Nothing is written when no assistant.
 #[allow(static_mut_refs)]
 /// (Any human's team: the host runs it for a network client's club as for its own.)
-pub(crate) unsafe fn fill_team(club: usize, slots: &[Vec<u8>], unavailable: &[usize], fixed: [usize; 20]) -> Option<(Vec<usize>, Vec<usize>, Vec<u8>)> {
+/// (`mode` the assistant's eye; the Assistant menu's Fill tick asks with its pick, `ts` the
+/// tactics screen's own copy when made there.)
+pub(crate) unsafe fn fill_team(mode: Mode, club: usize, slots: &[Vec<u8>], unavailable: &[usize], fixed: [usize; 20], ts: Option<usize>) -> Option<(Vec<usize>, Vec<usize>, Vec<u8>)> {
     if slots.len() < 11 {
         return None;
     }
@@ -1960,23 +2023,29 @@ pub(crate) unsafe fn fill_team(club: usize, slots: &[Vec<u8>], unavailable: &[us
     }
     let _perfect = scout::perfect_if(national_team(club));
     let reading = if scout::is_perfect() { 20.0 } else { coaching(a, 0x21) };
-    let fixture = next_fixture(None, club);
+    let fixture = next_fixture(ts, club);
     let before = selection(club);
-    let pool = candidates(a, club, fixture, unavailable, &before);
-    let eye = Eye { mode: Mode::Best, id: rd::<i32>(a), reading, judge: a };
+    let mut pool = candidates(a, club, fixture, unavailable, &before);
+    if let Some(e) = crate::live_engine() {
+        pool.retain(|c| crate::live_player(e, c.staff).is_some());
+    }
+    let eye = Eye { mode, id: rd::<i32>(a), reading, judge: a };
     let starters: Vec<&[u8]> = slots[..11].iter().map(|s| s.as_slice()).collect();
     let used = |i: usize, extra: &[usize]| fixed.contains(&pool[i].staff) || extra.contains(&i);
     let mut chosen: Vec<usize> = Vec::new(); // pool indices taken here
     let mut eleven: [usize; 11] = std::array::from_fn(|k| fixed[k]);
     let mut stand_ins = Vec::new();
-    for s in 0..11 {
-        if eleven[s] != 0 {
-            continue;
-        }
-        let best = (0..pool.len()).filter(|&i| !used(i, &chosen)).max_by(|&x, &y| eye.score(&pool[x], starters[s]).total_cmp(&eye.score(&pool[y], starters[s])));
-        if let Some(i) = best {
+    // the empty places together, as the whole pick does (one slot at a time put the best man in
+    // the first empty place, in position or not)
+    let empty: Vec<usize> = (0..11).filter(|&s| eleven[s] == 0).collect();
+    let free: Vec<usize> = (0..pool.len()).filter(|&i| !used(i, &[])).collect();
+    let rest: Vec<Candidate> = free.iter().map(|&i| pool[i].clone()).collect();
+    let labels: Vec<&[u8]> = empty.iter().map(|&s| starters[s]).collect();
+    for (k, c) in self::eleven(&eye, &rest, &labels).into_iter().enumerate() {
+        if let Some(c) = c {
+            let i = free[c];
             chosen.push(i);
-            eleven[s] = pool[i].staff;
+            eleven[empty[k]] = pool[i].staff;
             stand_ins.push(pool[i].staff);
         }
     }
@@ -2023,6 +2092,10 @@ pub(crate) unsafe fn fill_team(club: usize, slots: &[Vec<u8>], unavailable: &[us
     }
     if let Some(slot) = (0..11).filter(|&s| eleven[s] != 0).max_by_key(|&s| attribute(eleven[s], INFLUENCE)) {
         game::<extern "thiscall" fn(usize, usize, i32, i32) -> i32>(SET_CAPTAIN_FROM_SLOT)(tactics, club, slot as i32, 0);
+        if let Some(ts) = ts {
+            let base = rd::<usize>(STAFF_TABLE);
+            ((ts + 0x4a20) as *mut i32).write_unaligned(((eleven[slot] - base) / 0x6e) as i32);
+        }
     }
     let taker = game::<extern "thiscall" fn(usize, usize, i32, i32, usize, i32) -> i32>(SET_TAKER);
     for (role, &attr) in ROLES.iter().enumerate() {
@@ -2030,9 +2103,12 @@ pub(crate) unsafe fn fill_team(club: usize, slots: &[Vec<u8>], unavailable: &[us
         by.sort_by_key(|&s| -attribute(s, attr));
         for (choice, &s) in by.iter().take(2).enumerate() {
             taker(tactics, club, role as i32, choice as i32, s, 0);
+            if let Some(ts) = ts {
+                ((ts + 0x4a2c + (role * 2 + choice) * 4) as *mut usize).write_unaligned(s);
+            }
         }
     }
-    set_playmakers(tactics, club, (0..11).filter(|&s| eleven[s] != 0 && starters[s] != b"GK").map(|s| eleven[s]).collect(), None);
+    set_playmakers(tactics, club, (0..11).filter(|&s| eleven[s] != 0 && starters[s] != b"GK").map(|s| eleven[s]).collect(), ts);
     // (it read "Kenneth Goudmijn: 0 in, 1 on the bench picked." on a loaded XI, play2 2026-11-22)
     let places = |n: usize| if n == 1 { "1 place".to_string() } else { format!("{n} places") };
     let note = match (stand_ins.len(), picked_subs.len()) {
