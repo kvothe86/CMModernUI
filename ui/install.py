@@ -39,7 +39,7 @@ FEATURES = ['theme', 'tabs', 'attribute_bars', 'crests', 'profile', 'stats_table
             'table_icons', 'background_show', 'modern_buttons', 'challenge', 'career_goals', 'coach',
             'weather_icons', 'form_timeline', 'match_card', 'season_review', 'national_pool',
             'saved_lineups', 'flat_buttons', 'pl_report', 'stadium', 'music', 'fans', 'next_five',
-            'milestones']
+            'milestones', 'instant_result']
 
 # Where cmui hooks (from DllMain in src\lib.rs): calls it redirects (function, its length, the
 # called function, how many calls) and function entries it detours (their first bytes; another
@@ -55,6 +55,7 @@ CALLS = [
     (0x456f7f, 5, 0x55f990, 1, 'search_ability (squad View item)'),
     (0x484865, 5, 0x945333, 1, 'search_ability (squad Ability view sorting)'),
     (0x561388, 5, 0x5e3dd0, 1, 'all (drag outline fitted to the slot)'),
+    (0x6b55c0, 992, 0x6b98c0, 1, 'instant_result (the match screen tick step)'),
 ]
 ENTRIES = [
     (0x4671f0, bytes([0x6a, 0xff, 0x64, 0xa1, 0, 0, 0, 0]), 'search_ability (squad clicks)'),

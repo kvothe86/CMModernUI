@@ -401,6 +401,14 @@ unsafe fn forget() {
 
 /// A full frame begins (the background hook).
 #[allow(static_mut_refs)]
+/// Another screen: its titles are learnt again (a profile has no wide title band, so "Latest
+/// Scores" stayed and took the attribute numbers as scores, gold and no bars, user 2026-12-06).
+#[allow(static_mut_refs)]
+pub unsafe fn new_screen() {
+    SCREEN.clear();
+    VIEW.clear();
+}
+
 pub unsafe fn full_frame() {
     START = [ROWS.len(), HEADS.len(), LINES.len(), SCORES.len()];
     IN_FULL = true;

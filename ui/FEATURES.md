@@ -254,6 +254,12 @@ Report: `night15\REPORT.md`. Played in F:\CM2627, save ClaudeFCU.
   mood follows results. `fans.rs`, `diary.rs`, `shop.rs`; `staff::post` puts any item in the news.
 - **Next five (switch 43)**: the next five fixtures as chips in the club header, coloured by
   difficulty, cups with a gold edge (`form::next_five`).
+- **Instant result (switch 45, built 2026-12-07, build DE1D41, installed in all 11 folders, confirmed by the user 2026-12-07 (button, look, subs); was not yet
+  seen in the game)**: the user's wish: a button under Commentary Speed at the start of a match;
+  the match is played at once with the human's starting line-up, substitutions as the assistant
+  (the computer) makes them; gone once the match has started; off in network games
+  (`instant.rs`). Open: where the button lands under the side bar's Commentary Speed at 800x600 / 1280x800; whether
+  post-match items for the manager (ratings, messages) all still come.
 - **Milestones (switch 44)**: birthdays of the human clubs' players and club milestones (50..300 league
   games, 25..150 league goals) as news items, at most 3 a day (`milestones.rs`).
 - **Club > Fixtures**: result as a W/D/L pill, next-game band with a gold bar, opponent crest, H/A chips

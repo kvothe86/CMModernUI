@@ -61,6 +61,7 @@ mod paper;
 mod draw;
 mod fans;
 mod milestones;
+mod instant;
 mod training;
 mod searchlist;
 mod nextmatch;
@@ -1280,6 +1281,7 @@ extern "C" fn background(x: i32, y: i32, picture: usize) {
             SQUAD_ABILITY = false;
             assistant::forget();
             finreport::forget();
+            comp::new_screen();
             RATING_X = 0;
             #[allow(static_mut_refs)]
             {
@@ -1803,7 +1805,7 @@ fn text_box_hooked(x1: i32, y1: i32, x2: i32, y2: i32, flags: u32, mut font: u32
         if trace() && !text.is_null() {
             log(&format!("in {x1},{y1}-{x2},{y2} flags {flags:#x} font {font:#x} colour {colour:#x} {:?}", latin1(std::ffi::CStr::from_ptr(text).to_bytes())));
         }
-        if SCRIPTED && !text.is_null() {
+        if (SCRIPTED || remote::CLIENT) && !text.is_null() {
             note_label(x1, y1, x2, y2, std::ffi::CStr::from_ptr(text).to_bytes());
         }
         // Set Role At Club: the picked role was told from the others only by a pale gold text
@@ -2588,7 +2590,9 @@ static mut STATUS_ROW: Option<i32> = None;
 /// One line: a smaller font when it does not fit.
 unsafe fn put(x1: i32, y1: i32, x2: i32, y2: i32, flags: u32, font: u32, colour: [u8; 3], s: &str) {
     let text = std::ffi::CString::new(to_latin1(s)).unwrap();
-    if SCRIPTED {
+    // (a network client too: its Full Report click finds the button and headline here; with
+    // SCRIPTED only, friends' clients without a test script did nothing, 2026-12-06)
+    if SCRIPTED || remote::CLIENT {
         note_label(x1, y1, x2, y2, text.as_bytes());
     }
     let font = fit_font(font, text.as_ptr(), x2 - x1);
@@ -3166,6 +3170,9 @@ unsafe fn sidebar_item(x1: i32, y1: i32, x2: i32, y2: i32, font: u32, colour: u3
     if on(COACH) {
         coach::bar_item(x1, y1, x2, y2, font, colour, &label);
     }
+    if on(INSTANT_RESULT) {
+        instant::bar_item(x1, y1, x2, y2, font, &label);
+    }
     let options = label.contains("options");
     let own = label == "coach" || label.contains("challenge");
     // (another of the game's buttons in Game Options' home: "Change Player" came into the bar,
@@ -3396,7 +3403,7 @@ fn set_setting(key: &str, value: &str) {
 
 /// Every feature has its own switch in cmui.ini (`name=0` turns it off; missing names are
 /// written as on), so each can become a separate misc patch.
-const FEATURES: [&str; 45] = [
+const FEATURES: [&str; 46] = [
     "theme", "tabs", "attribute_bars", "crests", "profile", "stats_table", "news", "club_header",
     "squad_list", "tactics_pitch", "match_screen", "compare_screen", "menu_fixes", "status_bars",
     "search_ability", "scout_stars", "assistant_pick", "team_report", "honours", "export_button",
@@ -3404,7 +3411,7 @@ const FEATURES: [&str; 45] = [
     "squad_table", "table_icons", "background_show", "modern_buttons", "challenge", "career_goals",
     "coach", "weather_icons", "form_timeline", "match_card", "season_review", "national_pool",
     "saved_lineups", "flat_buttons", "pl_report", "stadium", "music", "fans", "next_five",
-    "milestones",
+    "milestones", "instant_result",
 ];
 /// Every feature in every list that names the switches (user, 2026-11-07: a solid safeguard
 /// against folders and tools that differ): make_exe.py's count, make_patches.py, install.py,
@@ -3437,6 +3444,7 @@ const MUSIC: usize = 41; // menu music and its control at the foot of the menu b
 pub const FANS: usize = 42; // the supporters' mood: a gauge on the club header, the Supporters' Trust's monthly letter, crowds and merchandise move with it (`fans.rs`)
 pub const NEXT_FIVE: usize = 43; // retired 2026-12-06 (user): the header's next-five chips are gone; byte kept for the patcher layout
 pub const MILESTONES: usize = 44; // birthdays and club milestones of the human clubs' players as news items (`milestones.rs`)
+const INSTANT_RESULT: usize = 45; // an Instant result button under Commentary Speed before kick-off, single player (`instant.rs`)
 const SEARCH_ABILITY: usize = 14;
 const SCOUT_STARS: usize = 15;
 const ASSISTANT_PICK: usize = 16;
@@ -3708,6 +3716,16 @@ extern "thiscall" fn poll_input(display: usize) -> i16 {
                 return -1;
             }
         }
+        // the match screen's Instant result button
+        if on(INSTANT_RESULT) {
+            if let Some(redraw) = instant::input(mx, my, released) {
+                if redraw {
+                    game::<extern "thiscall" fn(usize, i16, i16, i16, i16) -> i32>(DRAW_SCREEN)(display, -1, -1, -1, -1);
+                }
+                script();
+                return -1;
+            }
+        }
         // the CM Challenge button and page
         if on(CHALLENGE) {
             if let Some(redraw) = challenge::input(mx, my, released) {
@@ -3889,8 +3907,9 @@ static mut LAST_POLL: Option<std::time::Instant> = None;
 pub(crate) fn polling() -> bool {
     unsafe { LAST_POLL.is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(700)) }
 }
-/// The texts drawn since a test script came (newest last: box, lower-case trimmed text), so
-/// `click <label>` / `hover <label>` find a button or row at any resolution.
+/// The texts drawn since a test script came, or on a network client (newest last: box, lower-case
+/// trimmed text), so `click <label>` / `hover <label>` and `staff::client_full_report` find a
+/// button or row at any resolution.
 static mut SCRIPTED: bool = false;
 static mut LABELS: std::collections::VecDeque<(i32, i32, i32, i32, String)> = std::collections::VecDeque::new();
 
@@ -5006,6 +5025,9 @@ fn flip_hooked(left: i32, top: i32, right: i32, bottom: i32) {
         }
         if on(COACH) {
             coach::flip(full_frame);
+        }
+        if on(INSTANT_RESULT) {
+            instant::flip(full_frame);
         }
         options_flip(full_frame, true);
         // (last: the card covers the whole screen; drawn before the coach the menu bar's Coach
@@ -8724,6 +8746,9 @@ extern "system" fn DllMain(module: usize, reason: u32, _reserved: usize) -> i32 
                 comp::one_view();
             }
             comp::live_table_paced();
+            if on(INSTANT_RESULT) {
+                instant::install();
+            }
             if on(BIGGER_TEXT) {
                 patch_call(ADD_ITEM, 528, WIDGET_INIT, widget_init as usize);
             }

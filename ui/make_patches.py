@@ -63,6 +63,7 @@ FEATURES = [
     ('fans', "Supporters' Mood", "The supporters' mood of a human manager's club: a gauge on the club header, a monthly letter from the Supporters' Trust in the news, and crowds and merchandise that rise and fall a little with it. Changes the game."),
     ('next_five', 'Next Five Fixtures', "The club header shows the next five fixtures as small chips, home or away, coloured by how hard the opponent is."),
     ('milestones', 'Birthdays and Milestones', "News items when a human manager's player has a birthday or reaches a club milestone (games, goals)."),
+    ('instant_result', 'Instant Result', "An Instant result button under Commentary Speed before kick-off: the match is played at once with your starting line-up, the substitutions made as the assistant would. Single player only."),
 ]
 
 

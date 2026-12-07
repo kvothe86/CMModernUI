@@ -13,7 +13,7 @@ import sys
 import pefile
 
 NICK_STUB = 0xdf0000
-FEATURES = 45
+FEATURES = 46
 
 
 def align(v, a):

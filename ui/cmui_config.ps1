@@ -50,7 +50,8 @@ $switches = @(
     @('music', 'Menu Music', 'orchestral menu music (Data\cmui_music, Alexander Nakarada, CC BY 4.0) with a small player at the foot of the menu bar: play / pause, next, mute, volume.'),
     @('fans', 'Supporters'' Mood', 'Club header gauge of the fans'' mood, a monthly Supporters'' Trust letter; crowds and merchandise move with it (changes the game).'),
     @('next_five', 'Next Five Fixtures', 'Club header: the next five fixtures as chips coloured by how hard the opponent is.'),
-    @('milestones', 'Birthdays and Milestones', 'News items for a player''s birthday and club milestones (games, goals).')
+    @('milestones', 'Birthdays and Milestones', 'News items for a player''s birthday and club milestones (games, goals).'),
+    @('instant_result', 'Instant Result', 'Match screen, before kick-off: a button that plays the match at once, your line-up, the assistant''s substitutions. Single player only.')
 )
 $extras = @(
     @('hide_ca_pa', 'Hide CA/PA', 'Hide the CA and PA stars on profiles (also the Hide button in the game).'),
