@@ -201,11 +201,66 @@ unsafe fn club_pair(club: usize, k: usize) -> Option<[[u8; 3]; 2]> {
     Some(out)
 }
 
+/// The first team of a reserve side ("Jong Ajax", "Barcelona B", "Bayern München II", "X U23"),
+/// as the game pairs them (user 2026-12-16: a Jong team wears its first team's kit and has no
+/// sponsor of its own); else by name: the club named so, else the shortest one with that name as
+/// a word ("Jong Utrecht": FC Utrecht).
+// ponytail: cached per club record + name
+const LINKED_CLUB: usize = 0x540a50;
+#[allow(static_mut_refs)]
+pub(crate) unsafe fn first_team(club: usize) -> Option<usize> {
+    // (by record and name: another save loaded may put another club at the same record)
+    static mut SEEN: Vec<(usize, String, Option<usize>)> = Vec::new();
+    let name = latin1(&game_text(club + 4, 51)).into_owned();
+    if let Some(s) = SEEN.iter().find(|s| s.0 == club && s.1 == name) {
+        return s.2;
+    }
+    // the game's own pair first (club_get_linked_b_team 0x540a50, cdecl(club, *senior, in_league):
+    // the other club, *senior 1 when this one is the first team; the user 2026-12-16: "het spel
+    // weet wel welke teams gekoppeld zijn")
+    let mut senior = 1i32;
+    let other = game::<extern "C" fn(usize, *mut i32, i32) -> usize>(LINKED_CLUB)(club, &mut senior, 0);
+    let linked = (other != 0 && readable(other, CLUB_SIZE)).then_some((other, senior));
+    let found = if let Some((other, senior)) = linked {
+        (senior == 0).then_some(other)
+    } else {
+        // (by name when the game pairs none)
+        reserve_core(&name).and_then(|core| {
+        let (base, count) = (rd::<usize>(CLUB_TABLE), rd::<i32>(0xae235c).max(0) as usize);
+        let names: Vec<(usize, String)> = (0..count).map(|k| base + k * CLUB_SIZE).filter(|&c| c != club).map(|c| (c, latin1(&game_text(c + 4, 51)).into_owned())).collect();
+        let word = |n: &str| n.ends_with(&format!(" {core}")) || n.starts_with(&format!("{core} ")) || n.contains(&format!(" {core} "));
+        names.iter().find(|n| n.1 == core).or_else(|| names.iter().filter(|n| reserve_core(&n.1).is_none() && word(&n.1)).min_by_key(|n| n.1.len())).map(|n| n.0)
+        })
+    };
+    SEEN.push((club, name, found));
+    found
+}
+
+/// A reserve side's first-team name ("Jong PSV": "PSV"), None: not a reserve side.
+fn reserve_core(name: &str) -> Option<String> {
+    if let Some(r) = name.strip_prefix("Jong ") {
+        return Some(r.trim().to_string());
+    }
+    [" B", " II", " 2", " Reserves", " U21", " U23", " Castilla", " Atlètic"].iter().find_map(|s| name.strip_suffix(s)).map(|r| r.trim().to_string()).filter(|r| !r.is_empty())
+}
+
+#[test]
+fn reserve_names() {
+    assert_eq!(reserve_core("Jong Ajax").as_deref(), Some("Ajax"));
+    assert_eq!(reserve_core("Bayern München II").as_deref(), Some("Bayern München"));
+    assert_eq!(reserve_core("Willem II Tilburg"), None);
+    assert_eq!(reserve_core("PSV"), None);
+}
+
 /// The club's own kit `k` as its record has it: the body in the background colour, the trim in the
-/// foreground; an away kit it lacks is its home kit the other way round.
+/// foreground; an away kit it lacks is its home kit the other way round. A reserve side without a
+/// real kit of its own wears its first team's.
 unsafe fn club_default(club: usize, k: usize) -> Dressed {
     if let Some(real) = (k < 2).then(|| real_kit(club, k)).flatten() {
         return real;
+    }
+    if let Some(first) = first_team(club) {
+        return kit_of(first, k);
     }
     let pair = club_pair(club, k).or_else(|| club_pair(club, 0).map(|[f, b]| if k == 0 { [f, b] } else { [b, f] })).unwrap_or([[0xe8; 3], [0x26, 0x52, 0x8e]]);
     Dressed { design: 1, c: [pair[1], pair[0]], maker: 0 }

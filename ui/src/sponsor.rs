@@ -1243,6 +1243,10 @@ pub(crate) unsafe fn human_clubs() -> Vec<usize> {
 /// A club's sponsor this season: the signed one of a human club, a computer club's own pick.
 #[allow(static_mut_refs)]
 pub unsafe fn current(club: usize) -> Option<String> {
+    // (a reserve side has its first team's sponsor, user 2026-12-16)
+    if let Some(first) = crate::kits::first_team(club) {
+        return current(first);
+    }
     let seed = finreport::seed_of(club)?;
     let season = season_now();
     if human_clubs().contains(&club) {
