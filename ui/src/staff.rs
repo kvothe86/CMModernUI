@@ -18,7 +18,9 @@ const MARK: u32 = 0x5341_414b; // (Pete Cheesecorner's first mark)
 const MARK2: u32 = 0x4646_4154; // "TAFF"
 const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 
-/// The faces: 9 x 80 x 80 pixels of R, G, B, main (shirt), trim, shade (`staff_faces.py`).
+/// The faces: FACE_COUNT x 80 x 80 pixels of R, G, B, main (shirt), trim, shade (`staff_faces.py`,
+/// cut from one Gemini sheet of 40 painted portraits, 2026-12-16).
+const FACE_COUNT: usize = 40;
 const FACES: &[u8] = include_bytes!("staff_faces.bin");
 const N: usize = 80;
 
@@ -184,7 +186,7 @@ unsafe fn load() {
             if REPORTS.iter().any(|r| r.n == n) {
                 continue;
             }
-            REPORTS.push(Report { n, head: f[1].into(), face: if face < 9 { face } else { NO_FACE }, colours: [colour(f[3]), colour(f[4])], text: f[5].replace('|', "\n"), links });
+            REPORTS.push(Report { n, head: f[1].into(), face: if face < FACE_COUNT { face } else { NO_FACE }, colours: [colour(f[3]), colour(f[4])], text: f[5].replace('|', "\n"), links });
         }
     }
     FILE = file;
@@ -214,9 +216,9 @@ unsafe fn club_colours(club: usize) -> [[u8; 3]; 2] {
     out
 }
 
-/// His face (0..9): from his name, the same each month.
+/// His face (0..FACE_COUNT): from his name, the same each month.
 fn face_of(name: &str) -> usize {
-    name.bytes().fold(0x811c_9dc5u32, |h, b| (h ^ b as u32).wrapping_mul(0x0100_0193)) as usize % 9
+    name.bytes().fold(0x811c_9dc5u32, |h, b| (h ^ b as u32).wrapping_mul(0x0100_0193)) as usize % FACE_COUNT
 }
 
 /// A face's pixel (0..80) dressed in `colours`: the shirt in the first, the trim in the second,
@@ -248,7 +250,7 @@ pub unsafe fn photo(t: &[u8], x: i32, y: i32, size: i32) -> bool {
         None => return false,
     };
     // (an item posted without a face, `post`: the game's own badge)
-    if face >= 9 {
+    if face >= FACE_COUNT {
         return false;
     }
     let size = size.max(8);
@@ -292,7 +294,7 @@ pub unsafe fn tick(year: i32, month: i32) {
             // (his face; another one when a colleague this month already has it)
             let mut face = face_of(&who);
             while used.contains(&face) {
-                face = (face + 1) % 9;
+                face = (face + 1) % FACE_COUNT;
             }
             used.push(face);
             send(news, staff, club, &head, body, face, colours, &named);
@@ -307,7 +309,7 @@ const NO_FACE: usize = 99;
 /// Puts an item of ours in the news of a human manager (`staff`, his staff record) of `club`:
 /// the headline `head` (67 letters at most in the game's own list), the story `body` (lines
 /// apart by '\n'), the people it names linked (their names as `staff_name` writes them, with
-/// ids). With `face`: one of the 9 portraits in the club's colours; None: no portrait. No Full
+/// ids). With `face`: one of the FACE_COUNT portraits in the club's colours; None: no portrait. No Full
 /// Report button (only the three staff reports have one). For other modules (`fans.rs`,
 /// `milestones.rs`, night 15); the news screen draws them as the staff reports.
 #[allow(static_mut_refs)]
@@ -317,7 +319,7 @@ pub unsafe fn post(staff: usize, club: usize, head: &str, body: String, face: Op
     if FILE.is_empty() || news == 0 || !readable(club, 0x5b) {
         return;
     }
-    send(news, staff, club, head, body, face.map_or(NO_FACE, |f| f % 9), club_colours(club), named);
+    send(news, staff, club, head, body, face.map_or(NO_FACE, |f| f % FACE_COUNT), club_colours(club), named);
     save();
 }
 
@@ -493,7 +495,7 @@ mod tests {
 
     #[test]
     fn faces_dress_and_reports_read() {
-        assert_eq!(FACES.len(), 9 * N * N * 6);
+        assert_eq!(FACES.len(), FACE_COUNT * N * N * 6);
         // a shirt pixel takes the club's colour; the face stays the photo
         let shirt = (0..N * N).find(|&k| FACES[k * 6 + 3] == 255).unwrap();
         let red = dress(0, shirt % N, shirt / N, [[200, 0, 0], [255, 255, 255]]);

@@ -34,6 +34,13 @@ SIZES = {
     "a": [(6, 0.85, 0.42)],
 }
 AMATEUR = False  # (the ground being built is "a")
+# the style (user 2026-12-16, after Nano Banana's mockups, ui\stadium3d\mockups): "a" a traditional
+# British town ground (brick, corrugated roofs on trusses, lattice masts, closed corners), "b" a
+# modern bowl (dark cladding with fins, a white see-through roof all round, an LED band, slim
+# masts); the pack holds both, B's pictures named "b_..."
+STYLE = "a"
+STYLES = os.environ.get("STADIUM_STYLES", "ab")
+CLOSED = lambda: (LEVEL == 3 or STYLE == "b") and not AMATEUR  # seated corners (`corners`)
 RH = 5.0  # the roofs' height over a stand's last row (lower over an amateur ground's small stand)
 SIDE_GEOM = {}  # each built stand's (depth, top, length): its roof's corners and its middle
 
@@ -202,10 +209,16 @@ def build(size, colls):
     base, roof_c, works = colls[:3]
     seat = mat("Seat", (0.82, 0.82, 0.82), 0.45)
     concrete = mat("Concrete", (0.3, 0.305, 0.31), 0.85)
-    facade = mat("Facade", (0.055, 0.058, 0.064), 0.6)
+    brick = STYLE == "a"
+    # (A: red brick, B: dark cladding; Nano Banana's critique: "featureless monolithic facades")
+    facade = mat("Facade", (0.2, 0.062, 0.038), 0.9) if brick else mat("Facade", (0.045, 0.048, 0.055), 0.45, 0.3)
     trim = mat("Trim", (0.85, 0.85, 0.85), 0.4)
-    metal = mat("Roof", (0.13, 0.135, 0.145), 0.4, 0.4)
-    dark = mat("Fascia", (0.07, 0.075, 0.085), 0.5)
+    if brick:
+        metal = mat("Roof", (0.2, 0.205, 0.215), 0.45, 0.5)  # (corrugated steel, lighter: it read as a slab)
+    else:
+        # (B: a white membrane; see-through it read as no roof at all over the far stand)
+        metal = mat("Roof", (0.86, 0.87, 0.89), 0.3)
+    dark = mat("Fascia", (0.07, 0.075, 0.085), 0.5) if brick else mat("Fascia", (0.8, 0.81, 0.83), 0.35, 0.4)
     tunnel = mat("Tunnel", (0.008, 0.008, 0.01), 0.9)
     for side in range(4):
         rows, length, kind = specs[side]
@@ -239,7 +252,9 @@ def build(size, colls):
                 if terrace:  # (bare concrete steps: an amateur ground's standing side)
                     obj(f"steps{side}_{seg}_{band}", bm, concrete, base)
                     continue
-                cls = 1 + (seg // 2 + band) % 2  # (blocks two segments wide: the mock's mosaic)
+                # (A: the club's first colour with a band of its second through the middle; B: one
+                # colour; the old two-segment mosaic read as "an erratic checkerboard", 2026-12-16)
+                cls = 1 + (band == 1) if brick else 1
                 obj(f"seats{side}_{seg}_{band}", bm, seat, base, id_colour(cls, side, seg))
         obj(f"aisles{side}", aisles, concrete, base)
         # vomitories: a tunnel mouth in the lower tier at every other aisle (the reference's main stand)
@@ -272,15 +287,21 @@ def build(size, colls):
             add_box(bm, w(a, depth, 0), w(a + 0.8, depth + 1.4, top + 2.2))
         obj(f"ends{side}", bm, facade, base)
         # the back: ribs every 6 m and a band of glass (the concourse)
-        bm, gl = bmesh.new(), bmesh.new()
-        for k in range(int(length // 6) + 1):
-            a = -length / 2 + k * 6
-            add_box(bm, w(a, depth + 1.4, 0), w(a + 0.5, depth + 1.75, top + 2.2))
+        bm, gl, led = bmesh.new(), bmesh.new(), bmesh.new()
+        step = 6 if brick else 3  # (A: brick pilasters; B: slim fins)
+        for k in range(int(length // step) + 1):
+            a = -length / 2 + k * step
+            add_box(bm, w(a, depth + 1.4, 0), w(a + (0.9 if brick else 0.3), depth + (1.9 if brick else 2.2), top + 2.2))
         if not AMATEUR:  # (a small stand: a plain back wall, the clubhouse is the way in)
             add_box(gl, w(-length / 2, depth + 1.4, 3.0), w(length / 2, depth + 1.5, 5.2))
+            if not brick:  # (B: a lit band in the club's colour round the bowl, the mock's LED ribbon)
+                add_box(led, w(-length / 2, depth + 2.2, 5.6), w(length / 2, depth + 2.35, 6.1))
+                if side == 1:  # (and the executive boxes' glass along the main stand)
+                    add_box(gl, w(-length / 2 + 5, depth + 1.4, 7.0), w(length / 2 - 5, depth + 1.5, min(top, 7.0 + 3.2)))
         if top > 14:
             add_box(gl, w(-length / 2, depth + 1.4, top * 0.55), w(length / 2, depth + 1.5, top * 0.55 + 2.2))
-        obj(f"ribs{side}", bm, mat("Ribs", (0.1, 0.104, 0.112), 0.6), base)
+        obj(f"ribs{side}", bm, mat("Ribs", (0.13, 0.04, 0.025), 0.85) if brick else mat("Ribs", (0.5, 0.52, 0.56), 0.35, 0.5), base)
+        obj(f"led{side}", led, mat("Led", (0.85, 0.85, 0.85), 0.3, 0.0, 1.5), base, id_colour(3))
         # the entrance in the middle of the back: a dark doorway, a canopy in club colour,
         # turnstiles and a stair flight each side (the reference's main stand)
         door, canopy, gates = bmesh.new(), bmesh.new(), bmesh.new()
@@ -319,7 +340,7 @@ def build(size, colls):
             z += 3.0
         obj(f"scaffold{side}", bm, mat("Scaffold", (0.9, 0.45, 0.05), 0.5), works)
     depth, top = depth_all, top_all
-    if size == "x":
+    if CLOSED():  # (B: every size a closed bowl)
         corners(rows, depth, top, seat, facade, metal, base, roof_c)
     if AMATEUR:
         amateur_ground(base, depth, concrete, facade)
@@ -396,14 +417,15 @@ def stand_roof(side, w, length, depth, top, metal, dark, roof_c):
         u1 = depth + 1.6 - (k + 1) * (depth + 1.6 - front) / 8
         z = top + RH + k * 0.35
         add_box(bm, w(-length / 2 - 1, u1, z), w(length / 2 + 1, u0, z + 0.5))
-        # corrugation: a low rib every 2.5 m down the slope
+        # corrugation: a low rib every 2.5 m down the slope (B: a white cantilever beam every 6 m)
         a = -length / 2 - 0.5
+        gap, rib_w, rib_h = (2.5, 0.3, 0.18) if STYLE == "a" else (6.0, 0.45, 0.9)
         while a < length / 2 + 0.5:
-            add_box(ribs, w(a, u1, z + 0.5), w(a + 0.3, u0, z + 0.68))
-            a += 2.5
+            add_box(ribs, w(a, u1, z + 0.5), w(a + rib_w, u0, z + 0.5 + rib_h))
+            a += gap
     obj(f"roof{side}", bm, metal, roof_c)
     # (the ribs a lighter steel: the reference's roofs read as ribbed sheet)
-    obj(f"roofribs{side}", ribs, mat("RoofRibs", (0.3, 0.31, 0.33), 0.35, 0.5), roof_c)
+    obj(f"roofribs{side}", ribs, mat("RoofRibs", (0.3, 0.31, 0.33), 0.35, 0.5) if STYLE == "a" else mat("RoofRibs", (0.93, 0.93, 0.95), 0.3, 0.3), roof_c)
     bm, edge = bmesh.new(), bmesh.new()
     add_box(edge, w(-length / 2 - 1, front - 0.4, top + RH + 8 * 0.35 - 0.6), w(length / 2 + 1, front, top + RH + 8 * 0.35 + 0.9))
     for k in range(9):  # columns at the back
@@ -414,6 +436,11 @@ def stand_roof(side, w, length, depth, top, metal, dark, roof_c):
         for k in range(5):
             a = -length / 2 + k * length / 4
             add_box(bm, w(a - 0.18, front - 0.3, 0), w(a + 0.18, front + 0.06, zf))
+    elif STYLE == "b":
+        # (B: no truss, a lit strip under the roof's front edge: the floodlights in the roof)
+        strip = bmesh.new()
+        add_box(strip, w(-length / 2 - 1, front - 0.3, zf - 0.35), w(length / 2 + 1, front + 1.2, zf - 0.05))
+        obj(f"roofstrip{side}", strip, mat("Lamp", (1.0, 0.98, 0.92), 0.3, 0.0, 2.2), roof_c)
     else:
         # the truss under the roof's front edge: two chords and a zigzag (the reference's girders)
         a, step = -length / 2 - 1, 3.0
@@ -425,7 +452,7 @@ def stand_roof(side, w, length, depth, top, metal, dark, roof_c):
             a += step
             up = not up
     obj(f"fascia{side}", bm, dark, roof_c)
-    obj(f"roofedge{side}", edge, mat("RoofEdge", (0.55, 0.57, 0.6), 0.4, 0.3), roof_c)
+    obj(f"roofedge{side}", edge, mat("RoofEdge", (0.55, 0.57, 0.6) if STYLE == "a" else (0.92, 0.92, 0.94), 0.4, 0.3), roof_c)
 
 
 def corners(rows, depth, top, seat, facade, metal, base, roof_c):
@@ -447,7 +474,8 @@ def corners(rows, depth, top, seat, facade, metal, base, roof_c):
                 add_box(bm, P(sx0, fy + u1 - 0.32, z), P(fx + u1 - 0.32, fy + u1 - 0.12, z + 0.42))
                 add_box(bm, P(fx + u1 - 0.32, sy0, z), P(fx + u1 - 0.12, fy + u1 - 0.32, z + 0.42))
                 band = k * BANDS // len(rows)
-                obj(f"corner{qx}{qy}_{k}", bm, seat, base, id_colour(1 + band % 2, 0 if qy > 0 else 1, 0))
+                cls = (1 + (band == 1)) if STYLE == "a" else 1  # (the stands' pattern)
+                obj(f"corner{qx}{qy}_{k}", bm, seat, base, id_colour(cls, 0 if qy > 0 else 1, 0))
             bm = bmesh.new()  # the back wall
             add_box(bm, P(sx0 - 1, fy + depth, 0), P(fx + depth + 1.4, fy + depth + 1.4, top + 2.2))
             add_box(bm, P(fx + depth, sy0 - 1, 0), P(fx + depth + 1.4, fy + depth, top + 2.2))
@@ -507,7 +535,19 @@ def pitch(coll):
         add_box(bm, (x, 3.5, 0), (x + s * 0.15, 3.66, 2.44))
         add_box(bm, (x, -3.66, 2.3), (x + s * 0.15, 3.66, 2.44))
         add_box(bm, (x + s * 2.0, -3.66, 0), (x + s * 2.1, 3.66, 1.4))
+        for cy in (-hw, hw):  # (the corner flags: "no matchday detail", 2026-12-16)
+            add_box(bm, (x - 0.06, cy - 0.06, 0), (x + 0.06, cy + 0.06, 1.5))
     obj("goals", bm, white, coll)
+    # the dugouts on the near touchline, each side of halfway: a dark bench under a clear canopy
+    bm, glass = bmesh.new(), bmesh.new()
+    for s in (-1, 1):
+        x0, x1 = sorted((s * 4.0, s * 11.0))
+        add_box(bm, (x0, -hw - 1.95, 0), (x1, -hw - 1.1, 1.1))  # (the boards stand at -hw - 2.0)
+        add_box(glass, (x0, -hw - 1.95, 1.7), (x1, -hw - 0.8, 1.85))
+    obj("dugouts", bm, mat("Dugout", (0.03, 0.032, 0.036), 0.6), coll)
+    canopy = mat("Canopy", (0.7, 0.75, 0.8), 0.1)
+    canopy.node_tree.nodes["Principled BSDF"].inputs["Alpha"].default_value = 0.45
+    obj("dugroofs", glass, canopy, coll)
 
 
 def oct_ring(x0, x1, y0, y1, cut):
@@ -569,20 +609,28 @@ def surroundings(coll, ex, ey, top, reach):
     octagon(bm, (box[0] - 7, box[1] + 7, box[2] - 7, box[3] + 7), cut + 2.9, -1.6, -1.25)
     obj("path", bm, mat("Path", (0.03, 0.031, 0.034), 0.85), coll)
     # the corners between the stands: low blocks, so the ground reads as one bowl
-    walls = mat("Walls", (0.06, 0.063, 0.07), 0.7)
-    bm, tops = bmesh.new(), bmesh.new()
+    # (A: brick corner blocks as high as the stands, turnstile gates in them: "four random blocks
+    # round a field" no more, 2026-12-16)
+    walls = mat("Walls", (0.2, 0.062, 0.038), 0.9) if STYLE == "a" else mat("Walls", (0.06, 0.063, 0.07), 0.7)
+    bm, tops, gates = bmesh.new(), bmesh.new(), bmesh.new()
     cxa, cya = (PL + 8) / 2 + 0.9, (PW + 4) / 2 + 0.9
+    block = top + 2.2 if STYLE == "a" else top * 0.62
     for sx in (-1, 1):
         for sy in (-1, 1):
             xa, xb = sorted((sx * cxa, sx * (ex - 1.0)))
             ya, yb = sorted((sy * cya, sy * (ey - 1.0)))
-            if xb - xa > 2 and yb - ya > 2 and LEVEL < 3 and not AMATEUR:  # (a huge ground's corners are seated, `corners`)
-                add_box(bm, (xa, ya, 0), (xb, yb, top * 0.62 - 0.4))
-                add_box(tops, (xa, ya, top * 0.62 - 0.4), (xb, yb, top * 0.62))
+            if xb - xa > 2 and yb - ya > 2 and not CLOSED() and not AMATEUR:  # (a closed ground's corners are seated, `corners`)
+                add_box(bm, (xa, ya, 0), (xb, yb, block - 0.4))
+                add_box(tops, (xa, ya, block - 0.4), (xb, yb, block))
+                if STYLE == "a":  # (a dark gate on each outer face)
+                    gx, gy = sx * (ex - 1.0), sy * (ey - 1.0)
+                    add_box(gates, (gx - 0.1, (ya + yb) / 2 - 1.6, 0), (gx + 0.1, (ya + yb) / 2 + 1.6, 3.0))
+                    add_box(gates, ((xa + xb) / 2 - 1.6, gy - 0.1, 0), ((xa + xb) / 2 + 1.6, gy + 0.1, 3.0))
     obj("buildings", bm, walls, coll)
     obj("cornertops", tops, mat("CornerTop", (0.06, 0.065, 0.07), 0.7), coll)
+    obj("cornergates", gates, mat("Tunnel", (0.008, 0.008, 0.01), 0.9), coll)
     # floodlights: lattice towers in the corners, a bank of lamps tilted at the centre spot
-    pole, lamp = bmesh.new(), bmesh.new()
+    pole, lamp, mast = bmesh.new(), bmesh.new(), bmesh.new()
     for sx in (-1, 1):
         for sy in (-1, 1):
             # (in the corners between the stands, as the reference's: at the ground's outer corners
@@ -594,15 +642,21 @@ def surroundings(coll, ex, ey, top, reach):
                 # off, "the floodlight sticks into the stand", 2026-12-01)
                 f = ex - 2.5 - PL / 2 - GAP + 0.7
                 x, y, z0, hgt = sx * (PL / 2 + GAP + f), sy * (PW / 2 + GAP + f), top + 2.2, top + 18
+            elif STYLE == "a" and not AMATEUR:  # (A: the mast stands on its brick corner block)
+                z0 = block
+            slim = STYLE == "b" and not AMATEUR
+            if slim:  # (B: a slim tapered white mast behind each long stand's ends, Nano Banana's B2)
+                x, y, hgt = sx * (ex - 10.0), sy * (ey + 1.2), top + 30
+                bmesh.ops.create_cone(mast, cap_ends=True, segments=10, radius1=0.95, radius2=0.4, depth=hgt, matrix=Matrix.Translation((x, y, hgt / 2)))
             if AMATEUR:  # (slim masts on the walkway beside the pitch, the stands being short)
                 x, y, hgt = sx * (PL / 2 - 14), sy * (PW / 2 + 5.2), 16.0
             legs = lambda z: [(x + dx * (1.3 - 0.8 * z / hgt), y + dy * (1.3 - 0.8 * z / hgt), z) for dx, dy in ((-1, -1), (1, -1), (1, 1), (-1, 1))]
-            for k in range(4 if not AMATEUR else 0):
+            for k in range(4 if not (AMATEUR or slim) else 0):
                 strut(pole, legs(z0)[k], legs(hgt)[k], 0.32)
             if AMATEUR:
                 add_box(pole, (x - 0.22, y - 0.22, 0), (x + 0.22, y + 0.22, hgt))
             z, step = z0, 3.2
-            while z < hgt - 0.1 and not AMATEUR:
+            while z < hgt - 0.1 and not (AMATEUR or slim):
                 z1 = min(z + step, hgt)
                 lo, hi = legs(z), legs(z1)
                 for k in range(4):
@@ -626,7 +680,8 @@ def surroundings(coll, ex, ey, top, reach):
             spot_data = bpy.data.lights.new(f"flood{sx}{sy}", "SPOT")
             # (closer since they stand in the corners: weaker, a wide soft cone, no bright patches)
             # (on the roof, or low beside an amateur pitch: closer, it glared in bright pools)
-            spot_data.energy = 14000 if AMATEUR else 90000 if LEVEL == 3 else 200000
+            # (weaker since 2026-12-16: "a flat glowing pitch", Nano Banana's critique)
+            spot_data.energy = 14000 if AMATEUR else 70000 if CLOSED() else 110000
             spot_data.spot_size = math.radians(120)
             spot_data.spot_blend = 1.0
             spot_data.use_shadow = False  # (the stands' shadows from the corners cut the pitch into triangles)
@@ -636,6 +691,7 @@ def surroundings(coll, ex, ey, top, reach):
             spot.rotation_euler = (Vector((0, 0, 0)) - Vector((x, y, hgt))).to_track_quat("-Z", "Y").to_euler()
             coll.objects.link(spot)
     obj("poles", pole, mat("Pole", (0.16, 0.165, 0.175), 0.5, 0.6), coll)
+    obj("masts", mast, mat("Mast", (0.86, 0.87, 0.89), 0.35, 0.3), coll)
     obj("lamps", lamp, mat("Lamp", (1.0, 0.98, 0.92), 0.3, 0.0, 2.2), coll)
     # small round trees and lamp posts along the plinth's edge
     edge_trees, posts = Bins(), bmesh.new()
@@ -1188,7 +1244,9 @@ def town(coll, box, ex, ey, reach):
 
 
 # ---------------------------------------------------------------- scene, camera, renders
-def scene_for(size):
+def scene_for(size, style="a"):
+    global STYLE
+    STYLE = style
     bpy.ops.wm.read_factory_settings(use_empty=True)
     MATS.clear()
     sc = bpy.context.scene
@@ -1227,7 +1285,7 @@ def scene_for(size):
     cam_data.ortho_scale = max(2 * half_w, 2 * half_h * COLUMN_W / H) * 1.06 * W / COLUMN_W
     reach = cam_data.ortho_scale
     surroundings(colls[0], ex, ey, top, reach)
-    if LEVEL == 3:
+    if CLOSED():
         # (on the corner roofs, shadowless, the masts burnt the corner seats and the roofs' inner
         # edges white, "the light comes through the stands", 2026-12-01: they light the pitch only)
         lit = bpy.data.collections.new("floodlit")
@@ -1344,7 +1402,8 @@ def club_shop(coll, ey, mega=False):
     add_box(walls, (x1 - wx * 0.35, y1 - wy * 0.38, h + 0.15), (x1 - 1.6, y1 - 1.8, h + 1.8))
     add_box(frames, (x1 - wx * 0.35 + 0.4, y1 - wy * 0.38 - 0.05, h + 0.5), (x1 - 2.0, y1 - wy * 0.38, h + 1.5))
     add_box(frames, (x0 + 2.0, y1 - 3.4, h + 0.15), (x0 + 2.7, y1 - 2.7, h + 1.1))
-    obj("shopwalls", walls, mat("ShopWalls", (0.62, 0.62, 0.63), 0.6), coll)
+    # (A: brick as the stands; B: white, the mock's glass store)
+    obj("shopwalls", walls, mat("ShopWalls", (0.2, 0.062, 0.038), 0.9) if STYLE == "a" else mat("ShopWalls", (0.8, 0.81, 0.83), 0.4), coll)
     obj("shopred", red, mat("Trim", (0.85, 0.85, 0.85), 0.4), coll, club)
     # (dark glass with the shop lit behind it, as the reference's)
     obj("shopglass", glass, mat("ShopGlass", (0.75, 0.6, 0.42), 0.1, 0.0, 0.28), coll)
@@ -1466,12 +1525,13 @@ def main():
     entries = []
     info = {}
     only = os.environ.get("STADIUM_ONLY")  # e.g. "m": one size, for a quick look
-    for size in SIZES:
+    for style, size in [(st, sz) for st in STYLES for sz in SIZES]:
         if only and size not in only:
             continue
-        sc, colls, points = scene_for(size)
-        info[size] = points
-        f = lambda kind: os.path.join(OUT, f"{kind}_{size}.png")
+        sc, colls, points = scene_for(size, style)
+        pfx = "" if style == "a" else f"{style}_"  # (A keeps the old names: an old DLL finds it)
+        info[pfx + size] = points
+        f = lambda kind: os.path.join(OUT, f"{pfx}{kind}_{size}.png")
         show(sc, colls, "on", "off", "off"); render(sc, f("base"))
         render(sc, f("id"), workbench=True)
         show(sc, colls, "hold", "on", "off"); render(sc, f("roof"))
@@ -1487,12 +1547,12 @@ def main():
         sc.camera.rotation_euler = (0, 0, math.pi / 2)
         sc.camera.data.ortho_scale = max(2 * (ey + 14), 2 * (ex + 14) * W / H) * 1.04
         show(sc, colls, "on", "off", "off"); render(sc, f("top"))
-        entries.append((f"base_{size}", points, packed(pixels(f("base")), pixels(f("id")))))
-        entries.append((f"roof_{size}", ROOF_POINTS, packed(pixels(f("roof")), crop=True)))
-        entries.append((f"works_{size}", points, packed(pixels(f("works")), crop=True)))
+        entries.append((f"{pfx}base_{size}", points, packed(pixels(f("base")), pixels(f("id")))))
+        entries.append((f"{pfx}roof_{size}", ROOF_POINTS, packed(pixels(f("roof")), crop=True)))
+        entries.append((f"{pfx}works_{size}", points, packed(pixels(f("works")), crop=True)))
         # (with ids: the pillars, band and name take the club's colours, as the seats do)
-        entries.append((f"shop_{size}", points, packed(pixels(f("shop")), pixels(f("idshop")), crop=True)))
-        entries.append((f"mega_{size}", points, packed(pixels(f("mega")), pixels(f("idmega")), crop=True)))
+        entries.append((f"{pfx}shop_{size}", points, packed(pixels(f("shop")), pixels(f("idshop")), crop=True)))
+        entries.append((f"{pfx}mega_{size}", points, packed(pixels(f("mega")), pixels(f("idmega")), crop=True)))
     # 'CMS2', count; entries of 64 bytes: name[16], full w, full h, x, y, w, h (u16), offset (u32),
     # eight points (i16 x, y: pitch centre, the N S W E stands' middles, centre circle radius, 0, 0;
     # a roof's: its two long tops' corners); each picture's pixels as runs (count 1..255, pixel)

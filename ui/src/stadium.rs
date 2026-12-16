@@ -34,10 +34,16 @@ pub const NAMING_RIGHTS: u8 = 11;
 /// The plan pill under the new stadium (a STEPS kind only, never ordered).
 const PLAN_STEP: u8 = 200;
 
-/// A new stadium's order carries its finance plan in the millions (`sponsor::PLANS`).
+/// A new stadium's order carries its finance plan in the millions (`sponsor::PLANS`) and its
+/// style in the ten millions (`STYLE_B`).
 fn split(kind: u8, amount: i32) -> (i32, u8) {
-    if kind == NEW { (amount % 1_000_000, (amount / 1_000_000).clamp(0, 4) as u8) } else { (amount, 0) }
+    if kind == NEW { (amount % 1_000_000, (amount / 1_000_000 % 10).clamp(0, 4) as u8) } else { (amount, 0) }
 }
+
+/// The ground's two looks (user 2026-12-16, Nano Banana's mockups A and B): the traditional town
+/// ground every ground has, the modern bowl a new stadium can be (the pack's "b_" pictures).
+pub const STYLE_A: u8 = 0;
+pub const STYLE_B: u8 = 1;
 /// (from 3,000 since 2026-11-24: a level 7 club could only pick 15,000 for 62.5 million, some 600
 /// seasons of its turnover in the cm25 Glory save)
 const SIZES: [i32; 15] = [3_000, 5_000, 8_000, 12_000, 15_000, 20_000, 25_000, 30_000, 40_000, 50_000, 60_000, 75_000, 90_000, 110_000, 125_000];
@@ -140,6 +146,8 @@ pub struct Ground {
     pub shared: String,             // another club on the same stadium record (Milan and Internazionale): no works
     pub own: bool,                  // the manager's own club: orders; another's: the Stadium View
     pub deal: sponsor::Page,        // sponsor, naming rights, loan (`sponsor.rs`)
+    pub style: u8,                  // STYLE_A / STYLE_B: the ground's look; the new one's being built
+    pub next_style: u8,
 }
 
 /// A club's first two kit colours (club +0x83: six colour records, each red / green / blue at +55);
@@ -214,7 +222,7 @@ impl Ground {
 fn encode(g: &Ground) -> String {
     let c = g.colours;
     let mut out = format!(
-        "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{},{},{},{},{},{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+        "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{},{},{},{},{},{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
         g.club, g.name, g.capacity, g.seats, g.room, g.roof as i32, g.heating as i32, g.average, g.balance, g.symbol, g.rate, g.said, c[0][0], c[0][1], c[0][2], c[1][0], c[1][1], c[1][2],
         g.last.map_or(String::new(), |v| v.to_string()),
         g.next_name,
@@ -223,7 +231,9 @@ fn encode(g: &Ground) -> String {
         g.merch,
         g.merch_pct,
         g.shared,
-        g.own as i32
+        g.own as i32,
+        g.style,
+        g.next_style
     );
     for w in &g.works {
         out += &format!("{}\t{}\t{}\n", w.0, w.1, w.2);
@@ -235,7 +245,7 @@ fn decode(text: &str) -> Option<Ground> {
     let mut lines = text.lines();
     let h: Vec<&str> = lines.next()?.split('\t').collect();
     // (13 fields before the trend arrow, night 11)
-    if !(13..=21).contains(&h.len()) {
+    if !(13..=23).contains(&h.len()) {
         return None;
     }
     let v: Vec<u8> = h[12].split(',').filter_map(|x| x.parse().ok()).collect();
@@ -264,6 +274,8 @@ fn decode(text: &str) -> Option<Ground> {
         shared: h.get(19).map_or(String::new(), |v| v.to_string()),
         own: h.get(20) == Some(&"1"),
         deal: sponsor::Page::default(),
+        style: h.get(21).and_then(|v| v.parse().ok()).unwrap_or(STYLE_A),
+        next_style: h.get(22).and_then(|v| v.parse().ok()).unwrap_or(STYLE_A),
     };
     for l in lines {
         let f: Vec<&str> = l.split('\t').collect();
@@ -380,6 +392,11 @@ pub unsafe fn remote(club: usize, kind: u8, amount: i32, own: bool, name: &[u8])
                                 diary::PAID.push((seed, y, m));
                             }
                             sponsor::finance_new(seed, cost, plan, y, m);
+                            let style = (amount / 10_000_000).clamp(0, 1) as u8;
+                            match diary::STYLES.iter_mut().find(|y| y.0 == seed) {
+                                Some(y) => y.2 = style,
+                                None => diary::STYLES.push((seed, STYLE_A, style)),
+                            }
                             let name: String = latin1(name).chars().filter(|c| !c.is_control()).take(40).collect();
                             diary::NAMES.retain(|n| n.0 != seed);
                             if !name.trim().is_empty() {
@@ -444,6 +461,8 @@ unsafe fn ground(club: usize, seed: usize, s: usize, said: String, own: bool) ->
         shared: sharer(club, s),
         own,
         deal: sponsor::page(club, seed, s, own),
+        style: diary::STYLES.iter().find(|y| y.0 == seed).map_or(STYLE_A, |y| y.1),
+        next_style: diary::STYLES.iter().find(|y| y.0 == seed).map_or(STYLE_A, |y| y.2),
     })
 }
 
@@ -503,6 +522,9 @@ pub unsafe fn complete() -> bool {
                     log(&format!("stadium: the new stadium's last {} instalments ({owed}) paid at once by club {seed}", months - done));
                 }
                 diary::PAID.retain(|p| p.0 != seed);
+                if let Some(y) = diary::STYLES.iter_mut().find(|y| y.0 == seed) {
+                    y.1 = y.2;
+                }
             }
             _ => *((s + 0x4d) as *mut u8) = 1,
         }
@@ -700,6 +722,9 @@ static mut FULL_VIEW: bool = false;
 static mut WIDE: bool = false;
 static mut WIDE_PILL: Option<(i32, i32, i32, i32)> = None;
 static mut VIEW_PILLS: Vec<((i32, i32, i32, i32), bool)> = Vec::new();
+/// The new stadium's style picked (modern unless the manager picks the classic one) and its pill.
+static mut PICK_STYLE: u8 = STYLE_B;
+static mut STYLE_PILL: Option<(i32, i32, i32, i32)> = None;
 
 pub fn page_open() -> bool {
     unsafe { OPEN }
@@ -940,7 +965,27 @@ struct Pic {
     w: i32,
     h: i32,
     pts: [(i32, i32); 8],
-    px: Vec<u8>,
+    /// where its runs start in PACK_DATA (or its pixels, a 'CMST' pack)
+    at: usize,
+}
+
+/// The pack's bytes, kept packed: a picture is unpacked by the one drawing it (`Pic::pixels`);
+/// both styles unpacked were 95 MB in the game's 32-bit space (2026-12-16).
+static mut PACK_DATA: Vec<u8> = Vec::new();
+static mut PACK_RUNS: bool = true;
+
+impl Pic {
+    #[allow(static_mut_refs)]
+    fn pixels(&self) -> Option<Vec<u8>> {
+        let want = (self.w * self.h * 4) as usize;
+        unsafe {
+            if PACK_RUNS {
+                unruns(PACK_DATA.get(self.at..)?, want)
+            } else {
+                PACK_DATA.get(self.at..self.at + want).map(|s| s.to_vec())
+            }
+        }
+    }
 }
 
 /// The picture made for the page: what it was made for, its size and pixels (RGB565 | alpha <<
@@ -964,6 +1009,7 @@ struct Shot {
 static mut PACK: Option<Option<Vec<Pic>>> = None;
 static mut SHOT: Option<Shot> = None;
 
+#[allow(static_mut_refs)]
 fn load_pack() -> Option<Vec<Pic>> {
     let d = std::fs::read("Data\\cmui_stadium.bin").ok()?;
     // 'CMS2': each picture's pixels as runs (count, pixel); 'CMST': as they are
@@ -979,10 +1025,11 @@ fn load_pack() -> Option<Vec<Pic>> {
         let p = |k: usize| i16::from_le_bytes([e[32 + 2 * k], e[33 + 2 * k]]) as i32;
         let at = u32::from_le_bytes(e[28..32].try_into().ok()?) as usize;
         let (w, h) = (u(4), u(5));
-        let want = (w * h * 4) as usize;
-        let px = if runs { unruns(d.get(at..)?, want)? } else { d.get(at..at + want)?.to_vec() };
         let name = String::from_utf8_lossy(e[..16].split(|&c| c == 0).next()?).into_owned();
-        out.push(Pic { name, fw: u(0), fh: u(1), x: u(2), y: u(3), w, h, pts: std::array::from_fn(|k| (p(2 * k), p(2 * k + 1))), px });
+        out.push(Pic { name, fw: u(0), fh: u(1), x: u(2), y: u(3), w, h, pts: std::array::from_fn(|k| (p(2 * k), p(2 * k + 1))), at });
+    }
+    unsafe {
+        (PACK_DATA, PACK_RUNS) = (d, runs);
     }
     log(&format!("stadium: {} pictures in Data\\cmui_stadium.bin", out.len()));
     Some(out)
@@ -1118,7 +1165,7 @@ impl Mow {
 /// The average of a picture's pixels under the frame rectangle [fx0, fx1) x [fy0, fy1): colour
 /// (weighted by alpha) and alpha; None where it has nothing. With `mow` the pitch's grass takes
 /// the club's mowing pattern.
-fn sample(pic: &Pic, f: (f32, f32, f32, f32), cols: [[u8; 3]; 2], seated: f32, mow: Option<&Mow>) -> Option<([f32; 3], f32)> {
+fn sample(pic: &Pic, px: &[u8], f: (f32, f32, f32, f32), cols: [[u8; 3]; 2], seated: f32, mow: Option<&Mow>) -> Option<([f32; 3], f32)> {
     let span = |a: f32, b: f32, at: i32, n: i32| {
         let lo = a.floor() as i32;
         ((lo - at).max(0), ((b.ceil() as i32).max(lo + 1) - at).min(n))
@@ -1130,7 +1177,7 @@ fn sample(pic: &Pic, f: (f32, f32, f32, f32), cols: [[u8; 3]; 2], seated: f32, m
     let (mut acc, mut a_sum, mut n) = ([0f32; 3], 0f32, 0f32);
     for y in y0..y1 {
         for x in x0..x1 {
-            let p = &pic.px[((y * pic.w + x) * 4) as usize..][..4];
+            let p = &px[((y * pic.w + x) * 4) as usize..][..4];
             n += 1.0;
             if p[2] == 0 {
                 continue;
@@ -1153,10 +1200,12 @@ fn sample(pic: &Pic, f: (f32, f32, f32, f32), cols: [[u8; 3]; 2], seated: f32, m
 /// The page's picture at w x h, the frame filling it ("cover", its edges cut): the base, the roof
 /// when the ground has one (faint while one is built), crane and scaffolding while places are.
 fn compose(pack: &[Pic], g: &Ground, w: i32, h: i32) -> Option<Shot> {
-    let want = format!("base_{}", size_of(g.capacity));
+    let pfx = if g.style == STYLE_B && pack.iter().any(|p| p.name.starts_with("b_")) { "b_" } else { "" };
+    let want = format!("{pfx}base_{}", size_of(g.capacity));
     let base = pack.iter().find(|p| p.name == want).or_else(|| pack.iter().find(|p| p.name.starts_with("base_")))?;
-    let size = &base.name[5..];
-    let layer = |kind: &str| pack.iter().find(|p| p.name == format!("{kind}_{size}"));
+    let size = base.name.rsplit('_').next().unwrap_or("m");
+    let pfx = if base.name.starts_with("b_") { "b_" } else { "" };
+    let layer = |kind: &str| pack.iter().find(|p| p.name == format!("{pfx}{kind}_{size}"));
     let roofing = g.works.iter().any(|w| w.0 == ROOF);
     let roof = if g.roof || roofing { layer("roof") } else { None };
     let works = if g.works.iter().any(|w| matches!(w.0, SEATS | STANDING | CONVERT | ROOF | NEW)) { layer("works") } else { None };
@@ -1178,7 +1227,12 @@ fn compose(pack: &[Pic], g: &Ground, w: i32, h: i32) -> Option<Shot> {
         _ => layer("mega").or_else(|| layer("shop")),
     };
     let shop = if g.shop > 0 || shop_built { shop } else { None };
-    let layers = [(Some(base), 1.0f32), (roof, if g.roof { 1.0 } else { 0.45 }), (works, 1.0), (shop, if g.shop > 0 { 1.0 } else { 0.45 })];
+    // (each layer unpacked for this picture alone, `Pic::pixels`)
+    let layers = [(Some(base), 1.0f32), (roof, if g.roof { 1.0 } else { 0.45 }), (works, 1.0), (shop, if g.shop > 0 { 1.0 } else { 0.45 })]
+        .map(|(pic, fade)| {
+            let px = pic.and_then(|p| p.pixels()).unwrap_or_default();
+            (pic.filter(|_| !px.is_empty()), px, fade)
+        });
     let (cx, cy) = (ox + base.pts[0].0 as f32 * sc, oy + base.pts[0].1 as f32 * sc);
     let mut px = vec![0u32; (w * h) as usize];
     for dy in 0..h {
@@ -1186,9 +1240,9 @@ fn compose(pack: &[Pic], g: &Ground, w: i32, h: i32) -> Option<Shot> {
         for dx in 0..w {
             let (fx0, fx1) = ((dx as f32 - ox) / sc, (dx as f32 + 1.0 - ox) / sc);
             let (mut acc, mut alpha) = ([0f32; 3], 0f32);
-            for (pic, fade) in layers {
+            for (pic, px, fade) in &layers {
                 let Some(pic) = pic else { continue };
-                if let Some((c, a)) = sample(pic, (fx0, fx1, fy0, fy1), cols, seated, mow.as_ref()) {
+                if let Some((c, a)) = sample(pic, px, (fx0, fx1, fy0, fy1), cols, seated, mow.as_ref()) {
                     let a = a * fade;
                     for i in 0..3 {
                         acc[i] = acc[i] * (1.0 - a) + c[i] * a;
@@ -1231,7 +1285,7 @@ unsafe fn rendered(r: (i32, i32, i32, i32), g: &Ground, f2: u32) -> bool {
         return false;
     }
     let works: Vec<u8> = g.works.iter().map(|w| w.0).collect();
-    let key = format!("{w}x{h} {} {} {} {:?} {:?} {} {} {} {}", g.capacity, g.seats, g.roof, g.colours, works, g.shop, g.club, g.name, g.deal.sponsor);
+    let key = format!("{w}x{h} {} {} {} {:?} {:?} {} {} {} {} {}", g.capacity, g.seats, g.roof, g.colours, works, g.shop, g.club, g.name, g.deal.sponsor, g.style);
     if SHOT.as_ref().is_none_or(|s| s.key != key) {
         let started = std::time::Instant::now();
         SHOT = compose(pack, g, w, h).map(|s| Shot { key: key.clone(), ..s });
@@ -1635,15 +1689,23 @@ pub unsafe fn flip() {
     let new_size = g.works.iter().find(|w| w.0 == NEW).map(|w| w.1);
     let most = new_size.unwrap_or(g.room.min(MOST)).max(g.capacity);
     let can_grow = most > g.capacity || !g.roof;
+    // (a new stadium to pick, the card's NEW STADIUM tile: FULLY BUILT is the size picked in the
+    // style picked, the STYLE pill)
+    let picking = g.own && new_size.is_none() && g.room.min(MOST) - g.capacity - g.pending(&[SEATS, STANDING]) <= 0 && !sizes_above(g.capacity).is_empty();
+    let picked = if picking { sizes_above(g.capacity).get(NEW_PICK.min(sizes_above(g.capacity).len().saturating_sub(1))).copied() } else { None };
+    let most = picked.unwrap_or(most);
+    let can_grow = can_grow || picking;
     if !can_grow {
         FULL_VIEW = false;
     }
+    let style = if new_size.is_some() { g.next_style } else if picking { PICK_STYLE } else { g.style };
     let next = if new_size.is_some() && !g.next_name.is_empty() { g.next_name.clone() } else { g.name.clone() };
-    let shown = if FULL_VIEW { Ground { capacity: most, seats: most, roof: true, heating: true, works: Vec::new(), name: next, ..g.clone() } } else { g.clone() };
+    let shown = if FULL_VIEW { Ground { capacity: most, seats: most, roof: true, heating: true, works: Vec::new(), name: next, style, ..g.clone() } } else { g.clone() };
     if !rendered(pic, &shown, f2) {
         flat(pic.0 + m, pic.1 + m, pic.2 - m, pic.3 - m, m, &g, f2);
     }
     VIEW_PILLS.clear();
+    STYLE_PILL = None;
     if can_grow {
         // the pills at the picture's top right
         let labels: [(&[u8], bool); 2] = [(b"NOW", false), (b"FULLY BUILT", true)];
@@ -1658,10 +1720,20 @@ pub unsafe fn flip() {
             VIEW_PILLS.push((r, *full));
             px = r.0 - m / 2;
         }
+        if picking {
+            // (the new stadium's look, left of NOW: a click the other one, shown FULLY BUILT)
+            let label: &[u8] = if PICK_STYLE == STYLE_B { b"STYLE: MODERN" } else { b"STYLE: CLASSIC" };
+            let w = text_width(f1, label) + m * 3;
+            let r = (px - w - m, pic.1 + m * 2, px - m, pic.1 + m * 2 + ph);
+            gradient(r, [0x6a, 0x52, 0x14], [0x4a, 0x38, 0x0c], [0x9a, 0x7a, 0x28], ph / 2 - 1);
+            text_at((r.0 + r.2) / 2, r.1, r.3, f1, WHITE, label, 1);
+            STYLE_PILL = Some(r);
+        }
         if FULL_VIEW {
             // (a new stadium: its own room to grow by the old ground's level, as `complete` sets it)
             let note = match new_size {
                 Some(n) => format!("{} PLACES, ALL SEATED, ROOFED  -  ROOM TO GROW TO {}", sep(n), sep(new_room(g.room, n))),
+                None if picking => format!("NEW STADIUM: {} PLACES, ALL SEATED, ROOFED", sep(most)),
                 None => format!("{} PLACES, ALL SEATED, ROOFED", sep(most)),
             };
             // (on a dark band: the town under it made the gold hard to read)
@@ -2167,6 +2239,10 @@ pub unsafe fn input(mx: i32, my: i32, released: bool) -> Option<bool> {
         FULL_VIEW = full;
         return Some(true);
     }
+    if STYLE_PILL.is_some_and(inside) {
+        (PICK_STYLE, FULL_VIEW) = (1 - PICK_STYLE, true);
+        return Some(true);
+    }
     if WIDE_PILL.is_some_and(inside) {
         (WIDE, ARMED, NAMING) = (!WIDE, None, false);
         return Some(true);
@@ -2230,8 +2306,10 @@ pub unsafe fn input(mx: i32, my: i32, released: bool) -> Option<bool> {
 #[allow(static_mut_refs)]
 unsafe fn thumb(kind: &str, g: &Ground, r: (i32, i32, i32, i32), faint: bool) -> bool {
     let Some(Some(pack)) = PACK.as_ref() else { return false };
-    let want = format!("{kind}_{}", size_of(g.capacity));
-    let Some(pic) = pack.iter().find(|p| p.name == want) else { return false };
+    let pfx = if g.style == STYLE_B { "b_" } else { "" };
+    let want = format!("{pfx}{kind}_{}", size_of(g.capacity));
+    let Some(pic) = pack.iter().find(|p| p.name == want).or_else(|| pack.iter().find(|p| p.name == format!("{kind}_{}", size_of(g.capacity)))) else { return false };
+    let Some(px) = pic.pixels() else { return false };
     let (w, h) = (r.2 - r.0, r.3 - r.1);
     if w < 4 || h < 4 || pic.w < 2 || pic.h < 2 {
         return false;
@@ -2241,7 +2319,7 @@ unsafe fn thumb(kind: &str, g: &Ground, r: (i32, i32, i32, i32), faint: bool) ->
     let cols = mosaic(g.colours);
     blend(r.0, r.1, w, h, |c, row| {
         let (fx0, fy0) = (pic.x as f32 + (c as f32 - ox) / sc, pic.y as f32 + (row as f32 - oy) / sc);
-        match sample(pic, (fx0, fx0 + 1.0 / sc, fy0, fy0 + 1.0 / sc), cols, 1.0, None) {
+        match sample(pic, &px, (fx0, fx0 + 1.0 / sc, fy0, fy0 + 1.0 / sc), cols, 1.0, None) {
             Some((rgb, a)) => (rgb565(rgb.map(|v| v.clamp(0.0, 255.0) as u8)), (a * if faint { 110.0 } else { 255.0 }) as u32),
             None => (0, 0),
         }
@@ -2746,7 +2824,7 @@ unsafe fn order_new() {
     let Some(&size) = sizes.get(NEW_PICK.min(sizes.len().saturating_sub(1))) else { return };
     let name = std::mem::take(&mut TYPED);
     (ARMED, NAMING) = (None, false);
-    fetch(NEW, size + PLAN as i32 * 1_000_000, &name);
+    fetch(NEW, size + PLAN as i32 * 1_000_000 + PICK_STYLE as i32 * 10_000_000, &name);
 }
 
 #[cfg(test)]
@@ -2814,6 +2892,9 @@ mod tests {
         assert_eq!(sizes_above(14_000), vec![20_000, 25_000, 30_000, 40_000, 50_000, 60_000, 75_000, 90_000, 110_000, 125_000]);
         // the price a place rises with the size: 3,000 for 0.74 million, 30,000 for 58, 125,000
         // for nearly a billion
+        // (a new stadium's order: size, plan in the millions, style in the ten millions)
+        assert_eq!(split(NEW, 30_000 + 2 * 1_000_000 + STYLE_B as i32 * 10_000_000), (30_000, 2));
+        assert_eq!(split(NEW, 30_000 + 4 * 1_000_000), (30_000, 4));
         assert_eq!(price(NEW, 3_000).0, 741_000);
         assert_eq!(price(NEW, 30_000), (58_050_000, 665));
         assert_eq!(price(NEW, 125_000).0, 984_000_000);

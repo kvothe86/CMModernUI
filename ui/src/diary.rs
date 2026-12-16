@@ -191,6 +191,7 @@ pub unsafe fn tick() {
         WORKS = parse_works(&text);
         (NAMES, PAID) = parse_new(&text);
         MERCH = parse_merch(&text);
+        STYLES = parse_styles(&text);
         crate::sponsor::load(&text);
         stadium::forget_snap();
         crate::shop::forget();
@@ -286,6 +287,18 @@ fn parse_merch(text: &str) -> Vec<(usize, u8, u8)> {
         .collect()
 }
 pub static mut PAID: Vec<(usize, i32, i32)> = Vec::new();
+/// A ground's style (user 2026-12-16, `stadium.rs` STYLE_A / STYLE_B): club seed, the ground's,
+/// the new stadium's being built (`Y` lines; no line: the traditional one).
+pub static mut STYLES: Vec<(usize, u8, u8)> = Vec::new();
+
+fn parse_styles(text: &str) -> Vec<(usize, u8, u8)> {
+    text.lines()
+        .filter_map(|l| {
+            let f: Vec<&str> = l.split('\t').collect();
+            (f.len() == 4 && f[0] == "Y").then(|| Some((f[1].parse().ok()?, f[2].parse().ok()?, f[3].parse().ok()?)))?
+        })
+        .collect()
+}
 
 fn parse_new(text: &str) -> (Vec<(usize, String)>, Vec<(usize, i32, i32)>) {
     let (mut names, mut paid) = (Vec::new(), Vec::new());
@@ -327,6 +340,7 @@ unsafe fn save() {
         .chain(NAMES.iter().map(|n| format!("N\t{}\t{}\n", n.0, n.1)))
         .chain(MERCH.iter().map(|m| format!("M\t{}\t{}\t{}\n", m.0, m.1, m.2)))
         .chain(PAID.iter().map(|q| format!("Q\t{}\t{}\t{}\n", q.0, q.1, q.2)))
+        .chain(STYLES.iter().map(|y| format!("Y\t{}\t{}\t{}\n", y.0, y.1, y.2)))
         .chain(std::iter::once(crate::sponsor::lines()))
         .collect();
     let temp = format!("{FILE}.tmp");

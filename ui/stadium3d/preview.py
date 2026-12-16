@@ -10,7 +10,7 @@ from PIL import Image
 folder, size = sys.argv[1], sys.argv[2]
 flags = sys.argv[3:]
 seated = next((float(f) for f in flags if f.replace(".", "").isdigit()), 0.8)
-cols = np.array([[255, 255, 255], [196, 0, 0]] if "red" in flags else [[255, 255, 255], [20, 20, 20]], dtype=np.float32)
+cols = np.array([[255, 255, 255], [196, 0, 0]] if "red" in flags else [[196, 0, 0], [255, 255, 255]] if "rw" in flags else [[255, 255, 255], [20, 20, 20]], dtype=np.float32)
 
 
 def paint(rgba, ids):
@@ -34,7 +34,8 @@ def paint(rgba, ids):
     return out
 
 
-load = lambda name: np.asarray(Image.open(f"{folder}/{name}_{size}.png").convert("RGBA")).astype(np.float32)
+pfx = "b_" if "b" in flags else ""  # (style B's pictures, build_stadium.py STYLE)
+load = lambda name: np.asarray(Image.open(f"{folder}/{pfx}{name}_{size}.png").convert("RGBA")).astype(np.float32)
 img = Image.fromarray(paint(load("base"), load("id").astype(np.int32)).astype(np.uint8))
 for kind in ("roof", "works", "shop", "mega"):
     if kind in flags:

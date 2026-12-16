@@ -123,6 +123,22 @@ t=11204); his code, art and lists are not used, the names and figures are our ow
 sizes (`a` amateur < 3,000, `s` < 12,000, `m` < 30,000, `l` < 60,000 two tiers, `x` above), each
 from one orthographic 3/4 camera, 780x1080.
 
+Two styles (2026-12-16, the user's "Meteen A en B" after Nano Banana's critique and mockups in
+`ui\stadium3d\mockups`; `STADIUM_STYLES=ab`, `STYLE`): **A** traditional town ground (brick facades
+with pilasters, corrugated roofs on the front truss, brick corner blocks as high as the stands
+with gates, lattice masts on them, seats in the first colour with a band of the second) and **B**
+modern bowl (closed seated corners at every size, dark cladding with fins, an LED band in club
+colour (id class 3), executive glass on the main stand, a white roof with tall ribs and a lit strip
+under its front edge, slim white masts behind the long stands' ends, seats in one colour). Both:
+dugouts and corner flags, softer floodlights; the club's mowing pattern as before (`PITCH_ID`).
+The pack holds A under the old names and B as `b_base_l` etc. (50 pictures, about 37 MB). Every
+ground is A; a human's new stadium takes the style picked on the page (the gold STYLE pill left of
+NOW / FULLY BUILT while the NEW STADIUM tile is the next step; FULLY BUILT then shows the size and
+style picked; modern by default). The order's amount carries it in the ten millions (`split`); the
+diary keeps it per club (`Y` lines: seed, the ground's style, the new one's), the ground takes it
+when built; a network client gets both in the ground's text (fields 22, 23). `preview.py ... b`
+composes B (no mowing there); `rw` paints red first.
+
 Amateur `a` (2026-11-24, after the user's reference picture, `sides_for` / `amateur_ground`): a
 46 m covered stand with six rows of seats on the far side (roof on front posts, `RH` 2.6), open
 concrete terraces with crush barriers on the near side and the east end, the west end open, a
