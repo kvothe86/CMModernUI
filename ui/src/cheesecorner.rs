@@ -144,7 +144,7 @@ unsafe extern "thiscall" fn action(item: usize, manager: usize, label: *mut u8, 
 #[allow(static_mut_refs)]
 unsafe fn load() {
     let Some(game) = challenge::game_number() else { return };
-    let file = format!("cmui_cheesecorner_{game:08x}.txt");
+    let file = crate::tidy::path("cmui_cheesecorner", game, "txt");
     if file == FILE {
         return;
     }
@@ -152,7 +152,7 @@ unsafe fn load() {
     LAST = 0;
     // (the other human managers' numbers too, as `staff::load`: a network game's number changes
     // as friends join, night 17)
-    let others = challenge::game_numbers().into_iter().filter(|&g| g != game).map(|g| format!("cmui_cheesecorner_{g:08x}.txt"));
+    let others = challenge::game_numbers().into_iter().filter(|&g| g != game).map(|g| crate::tidy::path("cmui_cheesecorner", g, "txt"));
     let text: String = std::iter::once(file.clone()).chain(others).map(|f| std::fs::read_to_string(f).unwrap_or_default()).collect::<Vec<_>>().join("\n");
     for l in text.lines() {
         if let Some(v) = l.strip_prefix("LAST\t") {

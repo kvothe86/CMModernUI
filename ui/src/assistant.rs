@@ -34,7 +34,10 @@ unsafe fn set_playmakers(tactics: usize, club: usize, mut outfield: Vec<usize>, 
             let v = at.read_unaligned();
             if v >= base && v < base + count * 0x6e {
                 at.write_unaligned(s);
-            } else if v < count {
+            } else if v > 0 && v < count {
+                // (0 is no playmaker yet, not staff index 0: an index written there was taken
+                // for a Staff* on Ok and crashed the game, 0x897f7b, user's test 2026-12-15;
+                // ponytail: staff index 0 as playmaker is left alone, the one case this misses)
                 at.write_unaligned((s - base) / 0x6e);
             }
         }
@@ -72,8 +75,19 @@ pub enum Mode {
     Fit,
     Rotation,
     Clear,
+    /// The best 20 to the first squad, the rest to the reserves (user 2026-12-15).
+    Best20,
 }
-const ITEMS: [(Mode, &str); 4] = [(Mode::Best, "Best team"), (Mode::Fit, "Most fit team"), (Mode::Rotation, "Squad rotation"), (Mode::Clear, "Clear team")];
+const ITEMS: [(Mode, &str); 5] = [(Mode::Best, "Best team"), (Mode::Fit, "Most fit team"), (Mode::Rotation, "Squad rotation"), (Mode::Clear, "Clear team"), (Mode::Best20, "Best 20 to first team")];
+const SET_SQUAD: usize = 0x540980; // cdecl(Staff*, squad): 1 first, 2 reserves (low two bits of staff +0x5e)
+const DROP_FROM_TEAM: usize = 0x896c60; // thiscall(tactics, club, Staff*, team, roles too): out of that team's selection
+const HAS_RESERVES: usize = 0x542740; // cdecl(club) -> nonzero when the club has a reserve squad
+const PAIR: usize = 0x540a50; // cdecl(club, *first out: 1 the first team, need 1) -> the other club of a pair (Ajax, Jong Ajax) or 0
+const CONTRACT_MANAGER: usize = 0xae1050; // the contract manager (this of the moves below)
+const MOVE_ANSWER: usize = 0x4cbb60; // thiscall(cm, Staff*, first-team club) -> 1/3 can go up, 2/4 down (3, 4: across the pair)
+const TO_FIRST: usize = 0x4cc0b0; // thiscall(cm, Staff*, club) -> 0 when he cannot
+const TO_SECOND: usize = 0x4cc0f0; // thiscall(cm, Staff*, club) -> 0 when he cannot
+const GET_RECORD: usize = 0x7c3920; // PlayerStats::get_category_record, thiscall(stats, Player*, category) -> 32-byte record or 0
 
 /// This frame's slot header texts (top, left, label) and the slots' labels in order (kept).
 static mut SLOT_TEXTS: Vec<(i32, i32, Vec<u8>)> = Vec::new();
@@ -632,6 +646,7 @@ unsafe fn tick_at(k: usize) -> Option<usize> {
 
 const POOL_ITEM: &str = "National pool";
 const SEASON_ITEM: &str = "Season review";
+const KIT_ITEM: &str = "Kit designer";
 
 /// The items after the four picks that this screen has, in order.
 unsafe fn extras() -> Vec<&'static str> {
@@ -645,6 +660,9 @@ unsafe fn extras() -> Vec<&'static str> {
     }
     if squad && on(SEASON_REVIEW) {
         out.push(SEASON_ITEM);
+    }
+    if squad && on(crate::KITS) && my_team().is_some_and(|t| !national_team(t)) {
+        out.push(KIT_ITEM);
     }
     // (the physio's, youth coach's and chief scout's reports were items here; since 2026-11-24
     // they are monthly news items, `staff.rs`, on the user's word)
@@ -858,7 +876,7 @@ pub(crate) unsafe fn scout_for(club: usize, own: usize) -> Vec<u8> {
     let eye = Eye { mode: Mode::Best, id: rd::<i32>(judge), reading: coaching(judge, 0x21), judge };
     // (as `report_for`: the ban check takes a banned player out of the club's selection)
     let selection = ((club + 0x1e0) as *const [usize; 20]).read_unaligned();
-    let pool = candidates_in(judge, club, rd::<usize>(club + 0x57), 0, &[], &[]);
+    let pool = candidates_in(judge, club, rd::<usize>(club + 0x57), 0, &[]);
     ((club + 0x1e0) as *mut [usize; 20]).write_unaligned(selection);
     let first = eleven(&eye, &pool, &labels);
     let first: Vec<Option<usize>> = first.iter().map(|c| c.map(|i| pool[i].staff)).collect();
@@ -923,7 +941,7 @@ pub(crate) unsafe fn lineup(club: usize, own: usize, manager: Option<usize>) -> 
     }
     let judge = best_judge(own).or_else(|| assistant_of(own))?;
     let eye = Eye { mode: Mode::Best, id: rd::<i32>(judge), reading: coaching(judge, 0x21), judge };
-    let pool = candidates_in(judge, club, rd::<usize>(club + 0x57), 0, &[], &[]);
+    let pool = candidates_in(judge, club, rd::<usize>(club + 0x57), 0, &[]);
     ((club + 0x1e0) as *mut [usize; 20]).write_unaligned(selection); // (the ban check may take players out)
     let first = eleven(&eye, &pool, &labels);
     let eleven = (0..11).filter_map(|k| first[k].map(|i| (labels[k].to_vec(), pool[i].staff))).collect();
@@ -1052,7 +1070,7 @@ pub(crate) unsafe fn report_for(club: usize, slots: Vec<Vec<u8>>, unavailable: V
     // (the ban check drops a banned player from the club's selection, 20 slots at +0x1e0: put
     // back, a report changes nothing)
     let selection = ((club + 0x1e0) as *const [usize; 20]).read_unaligned();
-    let pool = candidates(a, club, next_fixture(None, club), &unavailable, &[]);
+    let pool = candidates(a, club, next_fixture(None, club), &unavailable);
     ((club + 0x1e0) as *mut [usize; 20]).write_unaligned(selection);
     // his formation, for this report only: of `FORMATIONS` and the one in use, the strongest in
     // his eyes as he likes it (the first of equals, so the one in use stays on a tie)
@@ -1475,6 +1493,11 @@ pub unsafe fn input(mx: i32, my: i32, released: bool) -> Option<bool> {
                         }
                     }
                     SEASON_ITEM => crate::season::open_now(),
+                    KIT_ITEM => {
+                        if let Some(club) = my_team() {
+                            crate::kits::open(club);
+                        }
+                    }
                     _ => open_report(),
                 }
                 return Some(true);
@@ -1582,7 +1605,8 @@ struct Candidate {
     judged: f64,
     condition: i32,
     short_of_fitness: bool,
-    started: bool,
+    /// Squad rotation: his weight by this season's appearances against the opponent (1 elsewhere).
+    rot: f64,
     /// one of the game's grey fill-in players (VIRTUAL_STAFF, made when a squad is short): his
     /// id lies past the real staff (0x90d8f0 counts only ids below [0xae2364] as real)
     fill_in: bool,
@@ -1611,14 +1635,21 @@ impl Eye {
         ((real as f64 + err).round() as i32).clamp(1, 20)
     }
 
+    /// How good he is in a slot as this judge sees it, fitness aside.
+    unsafe fn quality(&self, c: &Candidate, label: &[u8]) -> f64 {
+        crate::scout::seen_score(c.staff, self.judge, Some(label)).map_or(c.judged, |s| s.max(0.1)) * fit_factor(self.seen_fit(c, label))
+    }
+
     unsafe fn condition_factor(&self, c: &Candidate) -> f64 {
         let cond = c.condition as f64;
         let f = match self.mode {
             Mode::Fit => {
                 if cond >= 92.0 { 1.0 + (cond - 92.0) * 0.01 } else { 0.35 + (cond - 60.0).max(0.0) * 0.01 }
             }
-            // (a keeper is not rotated: the first choice stays in goal)
-            Mode::Rotation => (1.0 - (90.0 - cond).max(0.0) * 0.02) * if c.started && rd::<i8>(c.player + GK) < 15 { 0.88 } else { 1.0 },
+            // (by this season's appearances, not by who started last: user 2026-12-15; `rot`)
+            Mode::Rotation => (1.0 - (90.0 - cond).max(0.0) * 0.02) * c.rot,
+            // (who is best, fit or not: the squads are for the season)
+            Mode::Best20 => return 1.0,
             _ => 1.0 - (90.0 - cond).max(0.0) * 0.015,
         };
         f.max(0.05) * if c.short_of_fitness { if self.mode == Mode::Fit { 0.4 } else { 0.75 } } else { 1.0 }
@@ -1633,8 +1664,7 @@ impl Eye {
         // perfect judge picks the best intrinsic team, a poor one is off by his error; user,
         // 2026-11-07. Before, the game's own overall judgement 0x6e86d0 picked, so a worse
         // striker by the % could start)
-        let slot = crate::scout::seen_score(c.staff, self.judge, Some(label)).map_or(c.judged, |s| s.max(0.1));
-        let score = slot * fit_factor(self.seen_fit(c, label)) * self.condition_factor(c) * if keeper_out { 0.001 } else { 1.0 };
+        let score = self.quality(c, label) * self.condition_factor(c) * if keeper_out { 0.001 } else { 1.0 };
         // (a fill-in only where no real player is left, the eleven filled first: so he goes on
         // the bench before he starts; user, 2026-11-08. Below zero, as a real player out of
         // position can score 0: a factor alone still started Arts at DMC)
@@ -1665,8 +1695,8 @@ pub(crate) unsafe fn next_fixture(ts: Option<usize>, club: usize) -> usize {
 }
 
 /// The players a club's assistant can choose from: not injured, banned or marked not available.
-unsafe fn candidates(a: usize, club: usize, fixture: usize, unavailable: &[usize], before: &[usize]) -> Vec<Candidate> {
-    candidates_in(a, club, if fixture != 0 { rd::<usize>(fixture + 0x14) } else { 0 }, fixture, unavailable, before)
+unsafe fn candidates(a: usize, club: usize, fixture: usize, unavailable: &[usize]) -> Vec<Candidate> {
+    candidates_in(a, club, if fixture != 0 { rd::<usize>(fixture + 0x14) } else { 0 }, fixture, unavailable)
 }
 
 /// The fixture is a match of a European club competition (its registration rule applies).
@@ -1680,7 +1710,7 @@ unsafe fn european(fixture: usize) -> bool {
 
 /// `candidates` for a competition's bans; a European `fixture` also leaves out whom the game's own
 /// check (0x8cf5e0, as the pre-match check asks it) does not let play: not registered for Europe.
-unsafe fn candidates_in(a: usize, club: usize, comp: usize, fixture: usize, unavailable: &[usize], before: &[usize]) -> Vec<Candidate> {
+unsafe fn candidates_in(a: usize, club: usize, comp: usize, fixture: usize, unavailable: &[usize]) -> Vec<Candidate> {
     let transfers = rd::<usize>(TRANSFER_MANAGER);
     let registered = european(fixture) && mapped(transfers, 4);
     let ineligible = |staff: usize| registered && game::<extern "thiscall" fn(usize, usize, usize) -> i32>(INELIGIBLE)(transfers, staff, fixture) & 0xff != 0;
@@ -1716,11 +1746,218 @@ unsafe fn candidates_in(a: usize, club: usize, comp: usize, fixture: usize, unav
             judged: (judge(a, staff, club, 2, -1) as i16).max(1) as f64,
             condition: condition(staff).unwrap_or(100),
             short_of_fitness: status == 1,
-            started: before.contains(&staff),
+            rot: 1.0,
             fill_in: rd::<i32>(staff) >= rd::<i32>(crate::STAFF_COUNT),
         });
     }
     pool
+}
+
+/// A player's appearances this season (starts and subs): club matches, or a national team's.
+unsafe fn apps(player: usize, national: bool) -> i32 {
+    let stats = rd::<usize>(crate::PLAYER_STATS);
+    if !mapped(stats, 0x40) {
+        return 0;
+    }
+    let rec = game::<extern "thiscall" fn(usize, usize, i32) -> usize>(GET_RECORD)(stats, player, if national { 5 } else { 6 });
+    if readable(rec, 0x20) { rd::<u8>(rec) as i32 } else { 0 }
+}
+
+/// How hard to rotate against this opponent, 0.1 (as strong as we are or stronger) .. 1 (much
+/// weaker): reputations (club +0x80) compared; no fixture known, a middling 0.6.
+fn rotation_weight(own: i32, opponent: Option<i32>) -> f64 {
+    match opponent {
+        Some(o) if own > 0 => ((1.15 - o as f64 / own as f64) / 0.55).clamp(0.1, 1.0),
+        _ => 0.6,
+    }
+}
+
+/// Squad rotation (user 2026-12-15): the whole first squad takes turns by this season's
+/// appearances, more against a weaker side, all but none against the strongest; the best few by
+/// the assistant's eye (more the stronger the opponent) stay; the reserves only when no one else.
+/// Sets each candidate's `rot`; returns the weight and the number kept.
+unsafe fn set_rotation(eye: &Eye, pool: &mut [Candidate], starters: &[&[u8]], club: usize, fixture: usize) -> (f64, usize) {
+    let opponent = (fixture != 0).then(|| {
+        let other = if rd::<usize>(fixture + 0x1c) == club { rd::<usize>(fixture + 0x20) } else { rd::<usize>(fixture + 0x1c) };
+        readable(other, 0x82).then(|| rd::<i16>(other + 0x80) as i32)
+    }).flatten();
+    let w = rotation_weight(rd::<i16>(club + 0x80) as i32, opponent);
+    let national = national_team(club);
+    let load: Vec<i32> = pool.iter().map(|c| apps(c.player, national)).collect();
+    let most = load.iter().copied().max().unwrap_or(0).max(1) as f64;
+    // the core: the best outfield players by their best slot (the keeper is never rotated)
+    let best = |c: &Candidate| starters.iter().filter(|l| **l != b"GK").map(|l| eye.quality(c, l)).fold(0.0, f64::max);
+    let mut order: Vec<usize> = (0..pool.len()).filter(|&i| !pool[i].fill_in && rd::<i8>(pool[i].player + GK) < 15 && rd::<u8>(pool[i].staff + 0x5e) & 2 == 0).collect();
+    order.sort_by(|&x, &y| best(&pool[y]).total_cmp(&best(&pool[x])));
+    let core = rotation_core(w);
+    for (i, c) in pool.iter_mut().enumerate() {
+        let keeper = rd::<i8>(c.player + GK) >= 15;
+        c.rot = if keeper || order.iter().take(core).any(|&k| k == i) {
+            1.0 + 0.15 * w
+        } else {
+            rotation_factor(w, load[i] as f64 / most)
+        } * if rd::<u8>(c.staff + 0x5e) & 2 != 0 { 0.3 } else { 1.0 };
+    }
+    (w, core)
+}
+
+/// Outfield players kept whatever their appearances: 4 against the weakest, 10 against the strongest.
+fn rotation_core(w: f64) -> usize {
+    (11.0 - 7.0 * w).round().clamp(4.0, 10.0) as usize
+}
+
+/// A non-core player's weight by his share of the most appearances in the squad (0..1).
+fn rotation_factor(w: f64, share: f64) -> f64 {
+    1.0 - 0.3 * w * (share - 0.5)
+}
+
+#[test]
+fn rotation_follows_opponent_and_load() {
+    // a much weaker side: full rotation, 4 kept; a stronger one: all but none, 10 kept
+    assert_eq!((rotation_weight(8000, Some(4000)), rotation_core(1.0)), (1.0, 4));
+    assert_eq!((rotation_weight(8000, Some(9000)), rotation_core(0.1)), (0.1, 10));
+    assert_eq!(rotation_weight(8000, None), 0.6);
+    // the most used lose, the least used gain, more so against the weak side
+    assert!(rotation_factor(1.0, 1.0) < rotation_factor(1.0, 0.0));
+    assert!(rotation_factor(0.1, 1.0) > rotation_factor(1.0, 1.0));
+    assert!((rotation_factor(1.0, 0.5) - 1.0).abs() < 1e-9);
+}
+
+/// A national squad of `size` from `players` for the human's tactic (user 2026-12-15, the
+/// national pool's assistant): the eleven for its slots, three keepers in all, then the rest
+/// round the outfield slots, each the best left for it. Injured players stay out. The national
+/// team's stand-in judge reads perfectly. Best first.
+pub(crate) unsafe fn national_squad(team: usize, players: &[usize], size: usize) -> Vec<usize> {
+    let humans = rd::<usize>(HUMAN_MANAGER);
+    let formation = if mapped(humans, 4) { game::<extern "thiscall" fn(usize, usize) -> usize>(ACTIVE_TACTIC)(humans, 0) } else { 0 };
+    if !mapped(formation, 0x200) {
+        return Vec::new();
+    }
+    let slots = formation_slots(formation);
+    if slots.len() < 11 {
+        return Vec::new();
+    }
+    let _perfect = scout::perfect_if(true);
+    let a = assistant_of(team).unwrap_or(0);
+    let judge = game::<extern "C" fn(usize, usize, usize, i32, i32) -> i32>(JUDGE);
+    let injuries = rd::<usize>(INJURIES);
+    let mut pool: Vec<Candidate> = Vec::new();
+    for &staff in players {
+        let player = ((staff + 0x61) as *const usize).read_unaligned();
+        if !readable(player, 70) || (mapped(injuries, 4) && game::<extern "thiscall" fn(usize, usize) -> i32>(INJURY_STATUS)(injuries, staff) & 0xff == 2) {
+            continue;
+        }
+        pool.push(Candidate { staff, player, judged: (judge(a, staff, team, 2, -1) as i16).max(1) as f64, condition: 100, short_of_fitness: false, rot: 1.0, fill_in: false });
+    }
+    let eye = Eye { mode: Mode::Best, id: rd::<i32>(a), reading: 20.0, judge: a };
+    let starters: Vec<&[u8]> = slots[..11].iter().map(|s| s.as_slice()).collect();
+    let mut taken: Vec<usize> = eleven(&eye, &pool, &starters).into_iter().flatten().collect();
+    let keeper = |i: usize| rd::<i8>(pool[i].player + GK) >= 15;
+    let best_for = |label: &[u8], taken: &Vec<usize>| (0..pool.len()).filter(|i| !taken.contains(i) && (label == b"GK") == keeper(*i)).max_by(|&x, &y| eye.quality(&pool[x], label).total_cmp(&eye.quality(&pool[y], label)));
+    while taken.iter().filter(|&&i| keeper(i)).count() < 3 && taken.len() < size {
+        match best_for(b"GK", &taken) {
+            Some(i) => taken.push(i),
+            None => break,
+        }
+    }
+    let outfield: Vec<&[u8]> = starters.iter().copied().filter(|l| *l != b"GK").collect();
+    'fill: while taken.len() < size {
+        let mut any = false;
+        for l in &outfield {
+            if taken.len() >= size {
+                break 'fill;
+            }
+            if let Some(i) = best_for(l, &taken) {
+                taken.push(i);
+                any = true;
+            }
+        }
+        if !any {
+            break;
+        }
+    }
+    taken.into_iter().map(|i| pool[i].staff).collect()
+}
+
+/// Best 20 to first team (user 2026-12-15): the club's 20 best by the assistant's eye in the
+/// formation's slots, two keepers among them, go to the first squad, the rest to the reserves;
+/// injured and banned players count. As the contract manager moves a player (0x4cbd20): the
+/// squad set (0x540980), then he leaves the other team's selection (0x896c60, roles too).
+unsafe fn best_twenty(a: usize, club: usize, starters: &[&[u8]], name: &[u8]) -> Vec<u8> {
+    // (a club of a pair, Ajax and Jong Ajax, has no reserve squad: its second team is the other
+    // club, players go across as the game moves them (0x4cc0b0 / 0x4cc0f0, contract manager), user
+    // 2026-12-15)
+    let mut first_flag = 0i32;
+    let pair = game::<extern "C" fn(usize, *mut i32, i32) -> usize>(PAIR)(club, &mut first_flag, 1);
+    let (top, second) = if pair == 0 { (club, 0) } else if first_flag != 0 { (club, pair) } else { (pair, club) };
+    if pair == 0 && game::<extern "C" fn(usize) -> u8>(HAS_RESERVES)(club) == 0 {
+        return [name, b": the club has no reserve squad."].concat();
+    }
+    let cm = rd::<usize>(CONTRACT_MANAGER);
+    let answer = game::<extern "thiscall" fn(usize, usize, usize) -> u8>(MOVE_ANSWER);
+    let club = top;
+    let judge = game::<extern "C" fn(usize, usize, usize, i32, i32) -> i32>(JUDGE);
+    let mut pool: Vec<Candidate> = Vec::new();
+    for (owner, k) in (0..50).map(|k| (top, k)).chain((0..50).filter(|_| second != 0).map(|k| (second, k))) {
+        let staff = rd::<usize>(owner + 0xd7 + 4 * k);
+        if !readable(staff, 0x6e) || !plays_for(staff, owner) || rd::<i32>(staff) >= rd::<i32>(crate::STAFF_COUNT) {
+            continue;
+        }
+        // (the second team's own: only those the game lets up, its answer 3)
+        if owner == second && answer(cm, staff, top) != 3 {
+            continue;
+        }
+        let player = ((staff + 0x61) as *const usize).read_unaligned();
+        if !readable(player, 70) {
+            continue;
+        }
+        pool.push(Candidate { staff, player, judged: (judge(a, staff, club, 2, -1) as i16).max(1) as f64, condition: 100, short_of_fitness: false, rot: 1.0, fill_in: false });
+    }
+    let eye = Eye { mode: Mode::Best20, id: rd::<i32>(a), reading: if scout::is_perfect() { 20.0 } else { coaching(a, 0x21) }, judge: a };
+    let keeper = |c: &Candidate| rd::<i8>(c.player + GK) >= 15;
+    let value = |c: &Candidate| starters.iter().filter(|l| (**l == b"GK") == keeper(c)).map(|l| eye.quality(c, l)).fold(0.0, f64::max);
+    let mut order: Vec<usize> = (0..pool.len()).collect();
+    order.sort_by(|&x, &y| value(&pool[y]).total_cmp(&value(&pool[x])));
+    let first: Vec<usize> = order.iter().copied().filter(|&i| keeper(&pool[i])).take(2).chain(order.iter().copied().filter(|&i| !keeper(&pool[i])).take(18)).collect();
+    let tactics = rd::<usize>(TACTICS);
+    let set_squad = game::<extern "C" fn(usize, u8)>(SET_SQUAD);
+    let drop = game::<extern "thiscall" fn(usize, usize, usize, i32, i32) -> i32>(DROP_FROM_TEAM);
+    let (mut up, mut down, mut refused) = (0, 0, 0);
+    for (i, c) in pool.iter().enumerate() {
+        let to_first = first.contains(&i);
+        if second != 0 {
+            let at_top = rd::<usize>(c.staff + 0x39) == top;
+            if to_first != at_top {
+                let mv = game::<extern "thiscall" fn(usize, usize, usize) -> i32>(if to_first { TO_FIRST } else { TO_SECOND });
+                if mv(cm, c.staff, top) == 0 || (rd::<usize>(c.staff + 0x39) == top) != to_first {
+                    refused += 1;
+                } else if to_first {
+                    up += 1
+                } else {
+                    down += 1
+                }
+            }
+            continue;
+        }
+        let reserve = rd::<u8>(c.staff + 0x5e) & 2 != 0;
+        if to_first == reserve {
+            set_squad(c.staff, if to_first { 1 } else { 2 });
+            if mapped(tactics, 4) {
+                drop(tactics, club, c.staff, if to_first { 1 } else { 0 }, 1);
+            }
+            if to_first { up += 1 } else { down += 1 }
+        }
+    }
+    if trace() {
+        log(&format!("assistant best 20: {} players, {up} up, {down} down", pool.len()));
+    }
+    let n = first.len().min(pool.len());
+    if second != 0 {
+        let other = latin1(&game_text(second + 4, 51));
+        let note = if refused > 0 { format!(" {refused} could not go (a full squad).") } else { String::new() };
+        return to_latin1(&format!("{}: the best {n} with the first team, {} with {other}. {up} up, {down} down.{note}", latin1(name), pool.len() - n));
+    }
+    to_latin1(&format!("{}: the best {n} in the first squad, {} in the reserves. {up} up, {down} down.", latin1(name), pool.len() - n))
 }
 
 /// The eleven (indices in `pool`, a slot's None when there is no one left): the slots fewest
@@ -1777,6 +2014,11 @@ unsafe fn pick_for(mode: Mode, club: usize, manager: usize, slots: Vec<Vec<u8>>,
     if slots.len() < 11 || !mapped(tactics, 4) {
         return None;
     }
+    if mode == Mode::Best20 {
+        let starters: Vec<&[u8]> = slots[..11].iter().map(|s| s.as_slice()).collect();
+        let _perfect = scout::perfect_if(national_team(club));
+        return Some(best_twenty(a, club, &starters, &name));
+    }
     // Fill ticked: the places the manager filled stay, the mode picks the rest
     if ticks().0 {
         return fill_team(mode, club, &slots, &unavailable, selection_of(club), ts).map(|r| r.2);
@@ -1787,15 +2029,17 @@ unsafe fn pick_for(mode: Mode, club: usize, manager: usize, slots: Vec<Vec<u8>>,
     let _perfect = scout::perfect_if(national_team(club));
     let (judging, reading) = if scout::is_perfect() { (20.0, 20.0) } else { (coaching(a, 0x17), coaching(a, 0x21)) };
     let fixture = next_fixture(ts, club);
-    let mut pool = candidates(a, club, fixture, &unavailable, &before);
+    let mut pool = candidates(a, club, fixture, &unavailable);
     // in a match (Best team at the kick-off) only the match squad can play: the game left an
     // injured man out of the squad picked anyway and the note named him (night 15, Orobengoa)
     if let Some(e) = crate::live_engine() {
         pool.retain(|c| crate::live_player(e, c.staff).is_some());
     }
     let eye = Eye { mode, id: rd::<i32>(a), reading, judge: a };
-    let score = |c: &Candidate, label: &[u8]| eye.score(c, label);
     let starters: Vec<&[u8]> = slots[..11].iter().map(|s| s.as_slice()).collect();
+    let rotation = (mode == Mode::Rotation).then(|| set_rotation(&eye, &mut pool, &starters, club, fixture));
+    let pool = pool;
+    let score = |c: &Candidate, label: &[u8]| eye.score(c, label);
     let chosen = eleven(&eye, &pool, &starters);
     // the bench: a keeper, then one for each line, then the best of the rest
     let named = if readable(fixture, 0x50) { (rd::<u8>(fixture + 0x4d) & 0xf) as usize } else { 0 };
@@ -1926,8 +2170,9 @@ unsafe fn pick_for(mode: Mode, club: usize, manager: usize, slots: Vec<Vec<u8>>,
             }
         }
     }
-    if mode == Mode::Rotation && reasons.is_empty() {
-        reasons.push("no one needed a rest".to_string());
+    if let Some((w, core)) = rotation {
+        let how = if w >= 0.75 { "full rotation, a weaker side" } else if w >= 0.35 { "some rotation" } else { "hardly any rotation, a strong side" };
+        reasons.insert(0, format!("{how}: {core} regulars kept"));
     }
     // (a European match: the rule he kept to comes first)
     if european(fixture) {
@@ -2024,13 +2269,16 @@ pub(crate) unsafe fn fill_team(mode: Mode, club: usize, slots: &[Vec<u8>], unava
     let _perfect = scout::perfect_if(national_team(club));
     let reading = if scout::is_perfect() { 20.0 } else { coaching(a, 0x21) };
     let fixture = next_fixture(ts, club);
-    let before = selection(club);
-    let mut pool = candidates(a, club, fixture, unavailable, &before);
+    let mut pool = candidates(a, club, fixture, unavailable);
     if let Some(e) = crate::live_engine() {
         pool.retain(|c| crate::live_player(e, c.staff).is_some());
     }
     let eye = Eye { mode, id: rd::<i32>(a), reading, judge: a };
     let starters: Vec<&[u8]> = slots[..11].iter().map(|s| s.as_slice()).collect();
+    if mode == Mode::Rotation {
+        set_rotation(&eye, &mut pool, &starters, club, fixture);
+    }
+    let pool = pool;
     let used = |i: usize, extra: &[usize]| fixed.contains(&pool[i].staff) || extra.contains(&i);
     let mut chosen: Vec<usize> = Vec::new(); // pool indices taken here
     let mut eleven: [usize; 11] = std::array::from_fn(|k| fixed[k]);

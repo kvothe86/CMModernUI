@@ -167,8 +167,11 @@ fn set(rows: &mut Vec<(usize, i32, i32, i64)>, club: usize, year: i32, month: i3
 /// Once a day (poll_input, host or single player): each human club's balance for this month.
 #[allow(static_mut_refs)]
 pub unsafe fn tick() {
-    static mut DAY: (i16, i16) = (0, 0);
-    let today = (rd::<i16>(TODAY), rd::<i16>(TODAY + 2));
+    // (with the staff table: a save loaded is a new table, so another game on the same date
+    // also gets its own file; by date alone the old game's file took that day's orders, review
+    // 2026-12-16)
+    static mut DAY: (i16, i16, usize) = (0, 0, 0);
+    let today = (rd::<i16>(TODAY), rd::<i16>(TODAY + 2), rd::<usize>(STAFF_TABLE));
     if today == DAY || today.1 < 1900 || rd::<i32>(STAFF_COUNT) <= 0 {
         return;
     }
@@ -177,7 +180,7 @@ pub unsafe fn tick() {
     // join, and a switch of file forgot the works ordered, so a club shop was paid twice, user
     // 2026-11-26)
     let games = challenge::game_numbers();
-    let name = |g: &u32| format!("cmui_diary_{g:08x}.tsv");
+    let name = |g: &u32| crate::tidy::path("cmui_diary", *g, "tsv");
     let Some(file) = games.iter().map(name).find(|f| *f == FILE).or_else(|| games.iter().map(name).find(|f| std::path::Path::new(f).exists())).or_else(|| games.first().map(name)) else { return };
     DAY = today;
     if file != FILE {
@@ -188,6 +191,9 @@ pub unsafe fn tick() {
         WORKS = parse_works(&text);
         (NAMES, PAID) = parse_new(&text);
         MERCH = parse_merch(&text);
+        crate::sponsor::load(&text);
+        stadium::forget_snap();
+        crate::shop::forget();
         FILE = file;
     }
     let (year, month) = (today.1 as i32, month_of(today.0 as i32, today.1 as i32));
@@ -195,8 +201,14 @@ pub unsafe fn tick() {
         crate::cheesecorner::tick(year, month);
     }
     // the stadium works finished by today (`stadium.rs`)
-    let mut changed = on(STADIUM) && stadium::instalments(year, month);
+    // (the board's works get a build time first: `complete` must not be taken for the board's)
+    let mut changed = on(STADIUM) && stadium::board_works();
+    changed |= on(STADIUM) && stadium::instalments(year, month);
     changed |= on(STADIUM) && stadium::complete();
+    if on(STADIUM) {
+        stadium::snap();
+        changed |= crate::sponsor::tick(year, month);
+    }
     for (staff, _) in challenge::human_list() {
         let club = rd::<usize>(staff + 0x39);
         let (Some(seed), Some((balance, this_month, last_month))) = (finreport::seed_of(club), finreport::balance_now(club)) else { continue };
@@ -315,6 +327,7 @@ unsafe fn save() {
         .chain(NAMES.iter().map(|n| format!("N\t{}\t{}\n", n.0, n.1)))
         .chain(MERCH.iter().map(|m| format!("M\t{}\t{}\t{}\n", m.0, m.1, m.2)))
         .chain(PAID.iter().map(|q| format!("Q\t{}\t{}\t{}\n", q.0, q.1, q.2)))
+        .chain(std::iter::once(crate::sponsor::lines()))
         .collect();
     let temp = format!("{FILE}.tmp");
     if std::fs::write(&temp, text).is_ok() {

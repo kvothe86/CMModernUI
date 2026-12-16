@@ -23,7 +23,7 @@ static mut STEPS: Vec<(u8, i32, i32, i32)> = Vec::new();
 #[allow(static_mut_refs)]
 unsafe fn load() {
     let Some(game) = challenge::game_number() else { return };
-    let file = format!("cmui_milestones_{game:08x}.txt");
+    let file = crate::tidy::path("cmui_milestones", game, "txt");
     if file == FILE {
         return;
     }

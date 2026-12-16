@@ -67,6 +67,55 @@ mock picture (generated, not in the repository; its left menu ignored).
   1280x800 and 800x600.
 - The background picture pass (`let_picture_through`) skips the page.
 
+## Stadium v2: other grounds, board works, sponsors, loans (2026-12-15)
+
+Ideas after Azmaster87's "Modern Features" / Stadium Builder v2 descriptions (champman0102.co.uk
+t=11204); his code, art and lists are not used, the names and figures are our own.
+
+- **Stadium View of any club**: the Stadium button on General Info (below; the own club's from
+  Finances) opens the club's ground (`finreport::open_stadium`). The header's STADIUM chip was
+  taken out on the user's word, 2026-12-16. `Ground.own` (header field 20) is false for a club
+  that is not the manager's own: the order card becomes STADIUM VIEW (`view_card`): works under
+  way with completion date and new capacity, club sponsor, ground name and naming rights, loan.
+  The **Stadium button on General Info** (`finreport.rs` `GENERAL`, seen by its "Training Ground" row), user
+  2026-12-15.
+- **Board works take time** (`board_works`, `snap`, the diary's tick before `complete`): the game
+  grows a ground at once (season end, 0x59cfa0). A daily snapshot of every ground (places, seats,
+  roof, heating) finds the growth; it is undone and queued as `G` works (seats / standing /
+  conversion / roof / heating) done after `price(..).1` days. Only 1..62 days after the snapshot
+  (a loaded save is no growth), host only.
+- **Sponsors** (`sponsor.rs`, the order card's SPONSORS pill, kinds 9 / 10): five offers a season
+  (from 1 July) for a manager's club, made when first looked at: 8 % of the larger turnover (this
+  or last year; in a game's first season, with no last year, at least reputation² / 20) x 0.7-1.2
+  guaranteed; four with a bonus (share of the guarantee) and an objective
+  picked by the club's reputation rank in its league (win the league, top four, promotion, avoid
+  relegation, a cup, an average gate 5 % up), one with no bonus at x 1.15. Two requests an offer
+  for +5 / 10 / 20 %: accepted / met halfway / rejected / withdrawn at 60/25/10/5, 40/30/18/12,
+  20/30/25/25 (the last request +10 withdrawn); rolls are hashes (same answer on a reload). One
+  signed a season: the guarantee into other income (record +0xb4 / +0x154, `add_other_income`),
+  the other offers declined. The league place is kept daily (`T` lines); the bonus is judged on 1
+  July after the season: paid or missed. A computer club's sponsor is a hash pick.
+- **Regional sponsors** (`REGIONAL`, 18 regions by the club's nation, `region_of`): the 2nd and
+  4th offers (and the 1st when no own sponsor) come from the club's region; local businesses
+  (`true`) only when the sponsor base is under 400k. A computer club's sponsor and a ground name
+  are regional half the time. In the diary a regional sponsor is 1000 + its place (append only).
+  Their logos: Gemini, `ui\private\sponsors\gen_regional.py` (git-excluded) into `fake\`, packed
+  by `pack.py` with the rest (320 logos, ~9 MB `Data\cmui_sponsors.bin`). Names Gemini kept
+  misspelling or "correcting" to the real brand were renamed in place (same slot).
+- **The sponsor on the ground and shirt**: on the far roof of the rendered ground (`roof_words`,
+  in the picture's key), across the kit designer's big shirt (`stadium::sponsor_of`).
+- **Naming rights** (kind 11, amount = years): "<Sponsor> Stadium/Arena/Park/Ground" for 10, 15 or
+  20 years, paid at once: a year is a quarter of the sponsor base or 12 a place, less 10/15/20 %
+  for the longer term. The old name comes back when it ends (`R` lines); a new stadium finished
+  while it runs keeps the sold name, its typed name comes back after. Not for a shared ground.
+- **New stadium finance**: the PAY pill under the NEW tile cycles DURING THE BUILD (30 % now, the
+  rest monthly while it is built, as before), CLUB FUNDS (all now), LOAN 5 / 10 / 20 YEARS (25 %
+  down + 10 % fee, 15 % + 25 %, 10 % + 50 % on the rest), paid monthly from the next month into
+  debt if need be (`L` lines). The order's amount carries the plan in its millions (`split`).
+- Diary lines: `S` offers, `T` league figures, `R` naming rights, `L` loans (`sponsor::load` /
+  `lines`). Client: the page's part rides with the ground (`O` / `X` lines, `sponsor::encode`).
+- Not seen in the game yet.
+
 ## The rendered ground (`ui\stadium3d`)
 
 `build_stadium.py` (Blender 5.x, no window: `blender -b --factory-startup -P build_stadium.py --

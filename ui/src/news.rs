@@ -1048,7 +1048,7 @@ fn parse_links(b: &[u8]) -> Vec<Link> {
 static mut LINKS: (Vec<u8>, Vec<Link>) = (Vec::new(), Vec::new());
 
 #[allow(static_mut_refs)]
-unsafe fn story_links(head: &[u8]) -> Vec<Link> {
+unsafe fn story_links(key: &[u8]) -> Vec<Link> {
     // (a client: never kept here. The key is the same for every story, so the first answer seen
     // for a story can be the host's for the screen before; remote asks again and redraws when
     // the fresh one differs.)
@@ -1058,11 +1058,11 @@ unsafe fn story_links(head: &[u8]) -> Vec<Link> {
     if remote::CLIENT {
         return parse_links(&ask_host(b"L").unwrap_or_default());
     }
-    if LINKS.0 == head && !LINKS.1.is_empty() {
+    if LINKS.0 == key && !LINKS.1.is_empty() {
         return LINKS.1.clone();
     }
     let raw = link_list(channel());
-    LINKS = (head.to_vec(), parse_links(&raw));
+    LINKS = (key.to_vec(), parse_links(&raw));
     LINKS.1.clone()
 }
 
@@ -1459,7 +1459,10 @@ pub unsafe fn story(head: &[u8], header: (i32, i32, i32, i32), body: (i32, i32, 
     }
     let (bx1, by1, bx2, by2) = body;
     // (not the links above the story: the screen's title names the manager)
-    let mut links: Vec<Link> = story_links(head).into_iter().filter(|l| l.rect.1 >= header.1).collect();
+    // (the text as well as the headline: the monthly reports keep one headline, so the next
+    // month's story got last month's links and click spots, review 2026-12-16)
+    let key: Vec<u8> = [head].into_iter().chain(lines.iter().map(|l| l.2.as_slice())).flatten().copied().collect();
+    let mut links: Vec<Link> = story_links(&key).into_iter().filter(|l| l.rect.1 >= header.1).collect();
     REMAP.clear();
     CLICKS.clear();
     HIDE = Some(((header.0, header.1, header.2, by2), (bx1 + 2, by1 + 2)));

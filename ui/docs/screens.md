@@ -164,7 +164,7 @@ Built 2026-11-07 (FIXES "Built 2026-11-07" and "Wishes"; user-tested on Restruct
 | Season card "Save image": the card as a PNG in `Screenshots\` | `season.rs` `SAVE` / `save_rect`; `lib.rs` `grab` (back buffer), `png` (stored zlib, no library), `save_png` |
 | News: Fine kind (banknote), the FA's discipline words, last year's items "31.12.28" | `news.rs` `kind`, `icon`, `short_date`; `lib.rs` `dotted_date` |
 | Assistant picks by the per-slot intrinsic % he sees (team report, pick button, scout's XI) | `assistant.rs` `Eye::score` (`scout::seen_score` × fit × condition) |
-| National pool (national team's Assistant menu): the country's players, + to the Short List | `natpool.rs` `open`, `gather`, `draw`, `input`; menu `assistant.rs` `extras`, `item_name` |
+| National pool (national team's Assistant menu): the country's players, A / B / U21 call-up boxes, Assistant picks squads | `natpool.rs` `open`, `gather`, `draw`, `input`; menu `assistant.rs` `extras`, `item_name` |
 
 ## Saved line-ups and national pool
 
@@ -173,7 +173,7 @@ Built 2026-11-07, in network games since night 8 (see `network.md` "What works w
 | What | Where |
 |---|---|
 | Saved line-ups (switch 37): on the human's own squad screen, a strip in the right part of the list's title band: three slots (1 / 2 / 3) and a Fill subs button. A slot keeps the eleven and the bench by staff id with the formation's shape; loading puts them back and replaces a starter who cannot play (gone, injured, banned, marked not available, condition under 75 %) by the assistant's pick; stand-ins get an amber "In" tag, the assistant's subs a blue "Ast". Fill subs keeps the selection and fills only the empty bench places. Lines are kept in `cmui_lineups.txt` by club. On a client the actions go to the host as `H` codes (100 Fill subs, 110+k load, 120+k save, 130+k clear) and the strip's shapes come by key `l` | `lineups.rs` `run`, `draw`, `input`, `remote_summary`; `assistant.rs` `fill_team`, `fill`, `run_pending` |
-| National pool (switch 36): for a national team manager, every player whose first nationality is the country, by group (GK / DEF / MID / ATT), best 100 a group by the assistant's eye; a + per row and "Add top 10 here" put players on the game's Short List; filters, pages, Back. From the squad screen's Assistant menu, item "National pool". On a client key `n` carries the list and the players to add to the client's own Short List | `natpool.rs` `open`, `gather`, `draw`, `input`, `remote`; menu `assistant.rs` `extras`, `item_name` |
+| National pool (switch 36): for a national team manager, every player whose first nationality is the country, by group (GK / DEF / MID / ATT), best 100 a group by the assistant's eye (squad members always); since 2026-12-15 (user) three boxes per row call him up to / drop him from the A, B and U21 squads as the profile's confirmed call-up does (check 0x76db00, its reason shown on a no; out 0x7762f0, in 0x776250); a header click sorts by that column; "Assistant picks squads" picks A, then U21 (21 or younger), then B for the human's tactic (`assistant::national_squad`: the eleven, three keepers, the rest round the outfield slots; 22 each); filter All / in a squad / not; pages, Back. From the squad screen's Assistant menu, item "National pool". On a client key `n` carries the list, and (staff, squad to be in) pairs or (0, 9) for the assistant, done on the host | `natpool.rs` `open`, `gather`, `draw`, `input`, `remote`; menu `assistant.rs` `extras`, `item_name` |
 
 ## Save / Restore dialogs
 

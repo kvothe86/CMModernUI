@@ -383,6 +383,12 @@ Nothing in cmui depends on it.
 
 ## 6. Where things are written down
 
+**Per-game data files in the game folder** (`cmui_<kind>_<game>.txt/tsv`, `cmchallenge_<game>.tsv`):
+always named through `tidy::path`. `tidy.rs` keeps `cmui_saves.tsv` (a `.sav` written while a game
+is loaded belongs to it) and at each start moves the files of games without a save on disk into
+`cmui_archive\`; `tidy::path` moves a file back the moment its game asks for it. Nothing is deleted
+(user 2026-12-16). A new per-game file must use `tidy::path` or the sweep hides it.
+
 Kind: **current** = kept up to date, use it; **log** = a night's or round's record, true on its
 date, not a spec; **plan** = intent, may be done or dropped; **gitignored** = not in the public
 repository (`.gitignore`: `ui/night*/`, `ui/check/`, `ui/round/`, `ui/proof/`, `ui/shelved/`,

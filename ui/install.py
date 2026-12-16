@@ -39,7 +39,7 @@ FEATURES = ['theme', 'tabs', 'attribute_bars', 'crests', 'profile', 'stats_table
             'table_icons', 'background_show', 'modern_buttons', 'challenge', 'career_goals', 'coach',
             'weather_icons', 'form_timeline', 'match_card', 'season_review', 'national_pool',
             'saved_lineups', 'flat_buttons', 'pl_report', 'stadium', 'music', 'fans', 'next_five',
-            'milestones', 'instant_result']
+            'milestones', 'instant_result', 'kits', 'faster_days']
 
 # Where cmui hooks (from DllMain in src\lib.rs): calls it redirects (function, its length, the
 # called function, how many calls) and function entries it detours (their first bytes; another

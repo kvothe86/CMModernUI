@@ -54,7 +54,7 @@ FEATURES = [
     ('form_timeline', 'Form Timeline', "A strip on a club's screen: its last ten results as W, D and L pills with the opponent's crest, and its league place week by week as a line."),
     ('match_card', 'Match Card', 'Before a match of the human manager: a card with both clubs, their last five results, their league places and the last meetings.'),
     ('season_review', 'Season Review', "On 1 July a card on the human manager's season: final place, record, goals, biggest win, cup run, top scorer, assists, best average, signings, CM Challenge points and the last six results."),
-    ('national_pool', 'National Pool', "Needs Assistant Pick. A National pool item in a national team's Assistant menu: every player of the country (the first nationality), rated by the assistant, best 100 a position group for a big country; + puts one on the Short List."),
+    ('national_pool', 'National Pool', "Needs Assistant Pick. A National pool item in a national team's Assistant menu: every player of the country (the first nationality), rated by the assistant, best 100 a position group for a big country, sortable; A / B / U21 boxes call a player up or drop him, and the assistant can pick all three squads for your tactic."),
     ('saved_lineups', 'Saved Line-ups', "Needs Assistant Pick. Three line-up slots and Fill subs on the squad screen: save your eleven and bench, load them back with the assistant standing in for whoever cannot play, and let him fill only the empty bench places."),
     ('flat_buttons', 'Flat Buttons', 'Needs Modern Buttons. The buttons flat with soft corners and small gaps, no bevel; the tabs one dark bar with the open tab in gold; the clickable cells of a list (positions, dates) without a box, their text light blue.'),
     ('pl_report', 'Profit and Loss Report',"A P&L report button on a club's Finances & Info tab: a full profit and loss account on a page signed by the made-up firm Accountants & Co, with notes written from how the club is doing. Needs Crests and Profile."),
@@ -64,6 +64,8 @@ FEATURES = [
     ('next_five', 'Next Five Fixtures', "The club header shows the next five fixtures as small chips, home or away, coloured by how hard the opponent is."),
     ('milestones', 'Birthdays and Milestones', "News items when a human manager's player has a birthday or reaches a club milestone (games, goals)."),
     ('instant_result', 'Instant Result', "An Instant result button under Commentary Speed before kick-off: the match is played at once with your starting line-up, the substitutions made as the assistant would. Single player only."),
+    ('kits', 'Kit Designer', "Needs Assistant Pick and Tactics Pitch. A Kit designer item in the squad screen's Assistant menu: home and away kits from 24 designs, 20 colours and a manufacturer, changed once a season from 1 June; the tactics pitch dresses your eleven in the kit for the next match, the away kit when the home kits clash."),
+    ('faster_days', 'Faster Days', "The AI transfer search (Shortlist_Manager 0x83f3a0) waits on memory for every candidate: this loads the staff and contract records of later candidates ahead of time, the Bosman Edition's idea. It reads nothing into the game and writes nothing, so the game makes the same decisions."),
 ]
 
 

@@ -181,7 +181,8 @@ pub(crate) unsafe fn run_for(code: u32, club: usize, labels: &[Vec<u8>], unavail
             let mut fixed = [0usize; 20];
             for (i, &id) in s.ids.iter().enumerate() {
                 let staff = by_id(club, id);
-                if staff != 0 && !assistant::injured(staff) && (i >= 11 || condition(staff).is_none_or(|c| c >= LOW_CONDITION)) {
+                // (banned, suspended, away with his country: out too, review 2026-12-16)
+                if staff != 0 && !assistant::injured(staff) && !unavailable.contains(&staff) && (i >= 11 || condition(staff).is_none_or(|c| c >= LOW_CONDITION)) {
                     fixed[i] = staff;
                 }
             }
@@ -244,7 +245,7 @@ pub unsafe fn draw(font: u32) {
     let tight = compact && room < 320;
     let fill_label: &[u8] = if tight { b"Fill" } else { b"Fill subs" };
     let fill_w = if tight { text_width(small, fill_label) + 16 } else { (text_width(small, fill_label) + 28).max(80) };
-    let slot_w = if compact { ((room - fill_w - 3 * 8) / 3).clamp(40, (y2 - y1) * 3) } else { ((room - fill_w - 4 * 8) / 3).clamp(110, 200) };
+    let slot_w = if compact { ((room - fill_w - 3 * 8) / 3).clamp(40, ((y2 - y1) * 3).max(40)) } else { ((room - fill_w - 4 * 8) / 3).clamp(110, 200) };
     let mut x = right - fill_w;
     let fb = (x, y1, right, y2);
     // (1680x1050: rounded pills on what is behind them, as the flat buttons do)

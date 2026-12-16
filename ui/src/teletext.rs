@@ -176,7 +176,8 @@ fn title(colour: u8, words: &str) -> Vec<u8> {
 /// The human managers' leagues, the channel's own first: (competition, its name, a club in it).
 unsafe fn leagues(channel: usize) -> Vec<(usize, String, usize)> {
     let staff = rd::<usize>(CHANNEL_MANAGER + 0x300 * channel);
-    let own = rd::<usize>(staff + 0x39);
+    // (a channel without a manager yet: no read at 0x39, the host crashed, review 2026-12-16)
+    let own = if readable(staff, 0x3d) { rd::<usize>(staff + 0x39) } else { 0 };
     // (out of work: his last club's league, not an index of nothing, 2026-12-05)
     let own = if readable(own, 0x5b) || !readable(staff, 0x6e) { own } else { challenge::last_club(staff) };
     let mut clubs: Vec<usize> = vec![own];

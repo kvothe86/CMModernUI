@@ -607,7 +607,9 @@ unsafe fn read_deals(staff: usize, year: i32, best: Option<i32>, r: &mut Reading
             r.biggest = r.biggest.max(fee_of(&said).unwrap_or(fee / 1000));
             if (0..count).contains(&who) {
                 let player = base + who as usize * 0x6e;
-                let age = date_year - rd::<i16>(player + 0x12) as i32 - (day < rd::<i16>(player + 0x10)) as i32;
+                // (year 1900: only the year is known, at +0x18, as read_squad; review 2026-12-16)
+                let born = rd::<i16>(player + 0x12) as i32;
+                let age = if born == 1900 { date_year - rd::<u16>(player + 0x18) as i32 } else { date_year - born - (day < rd::<i16>(player + 0x10)) as i32 };
                 r.over_23 += (age >= 23) as i32;
             }
         } else {

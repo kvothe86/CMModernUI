@@ -760,7 +760,7 @@ unsafe fn use_game() {
     if start.0 > 0 {
         START_SEASON = start_season(start.1, start.0);
     }
-    let file = format!("cmchallenge_{:08x}.tsv", game_key(name, start.0, start.1, start.2));
+    let file = crate::tidy::path("cmchallenge", game_key(name, start.0, start.1, start.2), "tsv");
     if file == FILE {
         return;
     }
@@ -1627,6 +1627,22 @@ pub unsafe fn remote(channel: i16, stats_year: u32, action: u32, arg: u32) -> Ve
     }
     // (a packet's room: whole lines)
     let mut text = page_bytes(&page(&me, false, stats_year as i32));
+    if text.len() > 38_000 {
+        // (the history lines give way first, the oldest of them: cut at the end, a long game's
+        // client lost the Rules and Goals tabs, review 2026-12-16)
+        let lines: Vec<&[u8]> = text.split_inclusive(|&c| c == b'\n').collect();
+        let bulky = |l: &[u8]| matches!(l.first(), Some(b'R' | b'H' | b'L')) && l.get(1) == Some(&b'\t');
+        let mut room = 38_000usize.saturating_sub(lines.iter().filter(|l| !bulky(l)).map(|l| l.len()).sum());
+        let mut keep = vec![true; lines.len()];
+        for (k, l) in lines.iter().enumerate().rev().filter(|(_, l)| bulky(l)) {
+            if l.len() <= room {
+                room -= l.len();
+            } else {
+                keep[k] = false;
+            }
+        }
+        text = lines.iter().zip(&keep).filter(|(_, &k)| k).flat_map(|(l, _)| l.iter().copied()).collect();
+    }
     if text.len() > 38_000 {
         let cut = text[..38_000].iter().rposition(|&c| c == b'\n').map_or(0, |at| at + 1);
         text.truncate(cut);

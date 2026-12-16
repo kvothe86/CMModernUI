@@ -16,7 +16,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 def features():
     src = open(os.path.join(HERE, 'src', 'lib.rs'), encoding='utf-8').read()
     body = re.search(r'const FEATURES: \[&str; (\d+)\] = \[(.*?)\];', src, re.S)
-    names = re.findall(r'"([a-z_]+)"', body.group(2))
+    names = re.findall(r'"([a-z_0-9]+)"', body.group(2))
     assert len(names) == int(body.group(1)), 'FEATURES count and names differ'
     return names
 

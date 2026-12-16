@@ -152,7 +152,7 @@ pub unsafe fn text(item: usize, full: bool) -> Option<String> {
 #[allow(static_mut_refs)]
 unsafe fn load() {
     let Some(game) = challenge::game_number() else { return };
-    let file = format!("cmui_staff_{game:08x}.txt");
+    let file = crate::tidy::path("cmui_staff", game, "txt");
     if file == FILE {
         return;
     }
@@ -165,7 +165,7 @@ unsafe fn load() {
     // (a network game's number follows its first human manager, who changes as friends join: the
     // reports written under another manager's number are read too, after this one's, and new ones
     // count on past them; a client's January reports were "lost", night 17)
-    let others = challenge::game_numbers().into_iter().filter(|&g| g != game).map(|g| format!("cmui_staff_{g:08x}.txt"));
+    let others = challenge::game_numbers().into_iter().filter(|&g| g != game).map(|g| crate::tidy::path("cmui_staff", g, "txt"));
     let text: String = std::iter::once(file.clone()).chain(others).map(|f| std::fs::read_to_string(f).unwrap_or_default()).collect::<Vec<_>>().join("\n");
     for l in text.lines() {
         if let Some(v) = l.strip_prefix("LAST\t") {

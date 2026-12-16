@@ -34,7 +34,18 @@ What was built, and what differs from the proposal below:
   he did, then why, the captain and the penalty taker.
 - Game calls by attribute id (0x5428a0 / 0x5431e0) assert ("Database.cpp 18237"), so
   attributes are read from the player record instead.
-- **Rotation:** starters of the current selection count ×0.88, keepers excepted.
+- **Rotation** (since 2026-12-15, user: by appearances, not by the selection): each player's
+  weight by his share of the squad's most appearances this season (PlayerStats 0x7c3920,
+  category 6 club / 5 national, +0 apps): `1 - 0.3 w (share - 0.5)`. `w` by the opponent's
+  reputation (club +0x80) against ours: 1 a much weaker side .. 0.1 as strong or stronger.
+  The best outfield players by the assistant's eye stay (`rotation_core`: 4 against the
+  weakest .. 10 against the strongest), the keeper is never rotated, reserves x0.3 (only
+  when the first squad has no one). The note says how much and how many kept. Also with Fill.
+- **Best 20 to first team** (2026-12-15): the 20 best by the assistant's eye in the
+  formation's slots (two keepers, 18 others; injured and banned count) to the first squad,
+  the rest to the reserves, as the contract manager moves a player (0x4cbd20): `0x540980`
+  (staff, 1|2), then `0x896c60` (tactics, club, staff, the other team, 1) drops him from that
+  team's selection and roles. A club without reserves (0x542740): a note only.
 - **The note:** formation, changes, then up to two reasons: rested (under 90 %), not available,
   out of position, "X in for Y".
 - Checked by script on Glory_v3 (Dortmund, assistant Ole Heck, judging and tactics 20). A poor

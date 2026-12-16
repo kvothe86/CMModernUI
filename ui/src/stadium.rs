@@ -26,6 +26,18 @@ pub const NEW: u8 = 6;
 /// The club shop's next level (amount: the level), an item put on sale (amount: its index): `shop.rs`.
 pub const SHOP: u8 = 7;
 pub const ITEM: u8 = 8;
+/// The sponsor's orders (`sponsor.rs`): a request for more (amount: offer x 10 + step), signing
+/// (amount: the offer), the ground's name sold (amount: years).
+pub const SPONSOR_ASK: u8 = 9;
+pub const SPONSOR_SIGN: u8 = 10;
+pub const NAMING_RIGHTS: u8 = 11;
+/// The plan pill under the new stadium (a STEPS kind only, never ordered).
+const PLAN_STEP: u8 = 200;
+
+/// A new stadium's order carries its finance plan in the millions (`sponsor::PLANS`).
+fn split(kind: u8, amount: i32) -> (i32, u8) {
+    if kind == NEW { (amount % 1_000_000, (amount / 1_000_000).clamp(0, 4) as u8) } else { (amount, 0) }
+}
 /// (from 3,000 since 2026-11-24: a level 7 club could only pick 15,000 for 62.5 million, some 600
 /// seasons of its turnover in the cm25 Glory save)
 const SIZES: [i32; 15] = [3_000, 5_000, 8_000, 12_000, 15_000, 20_000, 25_000, 30_000, 40_000, 50_000, 60_000, 75_000, 90_000, 110_000, 125_000];
@@ -126,6 +138,8 @@ pub struct Ground {
     pub merch: i64,                 // merchandising this season
     pub merch_pct: i32,             // the share more this week: shop, items, last week's results
     pub shared: String,             // another club on the same stadium record (Milan and Internazionale): no works
+    pub own: bool,                  // the manager's own club: orders; another's: the Stadium View
+    pub deal: sponsor::Page,        // sponsor, naming rights, loan (`sponsor.rs`)
 }
 
 /// A club's first two kit colours (club +0x83: six colour records, each red / green / blue at +55);
@@ -148,6 +162,7 @@ impl Ground {
     }
     /// A work's price: seats by the ground they make, the rest as `price`.
     pub fn cost(&self, kind: u8, amount: i32) -> i64 {
+        let amount = split(kind, amount).0;
         match kind {
             SEATS => amount as i64 * a_place(self.capacity + self.pending(&[SEATS, STANDING]) + amount) / 2,
             _ => price(kind, amount).0,
@@ -156,10 +171,13 @@ impl Ground {
     /// Why an order cannot be placed, or None.
     pub fn refusal(&self, kind: u8, amount: i32) -> Option<String> {
         let cost = self.cost(kind, amount);
+        let (amount, plan) = split(kind, amount);
         let busy = |k: u8| self.works.iter().any(|w| w.0 == k);
         match kind {
             SHOP if busy(SHOP) => return Some("Being built".into()),
             SHOP if amount as u8 != self.shop + 1 || amount > 3 => return Some("Fully built".into()),
+            // (a number past the list, from a client: refused, ITEMS[amount] ended the host)
+            ITEM if shop::ITEMS.get(amount as usize).is_none() => return Some("Not sold".into()),
             ITEM if self.items & 1 << amount != 0 => return Some("On sale".into()),
             // (name and number, kids' kits: sold in a club shop only)
             ITEM if amount >= 2 && self.shop == 0 => return Some("Needs a club shop".into()),
@@ -185,7 +203,7 @@ impl Ground {
             ROOF | HEATING if busy(kind) => Some("Being built"),
             _ => None,
         };
-        let now = if kind == NEW { deposit(cost) } else { cost };
+        let now = if kind == NEW { sponsor::down(cost, plan) } else { cost };
         reason.map(String::from).or_else(|| (self.balance < now).then(|| "Not enough money in the bank".to_string()))
     }
     fn money(&self, v: i64) -> String {
@@ -196,7 +214,7 @@ impl Ground {
 fn encode(g: &Ground) -> String {
     let c = g.colours;
     let mut out = format!(
-        "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{},{},{},{},{},{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+        "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{},{},{},{},{},{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
         g.club, g.name, g.capacity, g.seats, g.room, g.roof as i32, g.heating as i32, g.average, g.balance, g.symbol, g.rate, g.said, c[0][0], c[0][1], c[0][2], c[1][0], c[1][1], c[1][2],
         g.last.map_or(String::new(), |v| v.to_string()),
         g.next_name,
@@ -204,19 +222,20 @@ fn encode(g: &Ground) -> String {
         g.items,
         g.merch,
         g.merch_pct,
-        g.shared
+        g.shared,
+        g.own as i32
     );
     for w in &g.works {
         out += &format!("{}\t{}\t{}\n", w.0, w.1, w.2);
     }
-    out
+    out + &sponsor::encode(&g.deal)
 }
 
 fn decode(text: &str) -> Option<Ground> {
     let mut lines = text.lines();
     let h: Vec<&str> = lines.next()?.split('\t').collect();
     // (13 fields before the trend arrow, night 11)
-    if !(13..=20).contains(&h.len()) {
+    if !(13..=21).contains(&h.len()) {
         return None;
     }
     let v: Vec<u8> = h[12].split(',').filter_map(|x| x.parse().ok()).collect();
@@ -243,11 +262,15 @@ fn decode(text: &str) -> Option<Ground> {
         merch: h.get(17).and_then(|v| v.parse().ok()).unwrap_or(0),
         merch_pct: h.get(18).and_then(|v| v.parse().ok()).unwrap_or(0),
         shared: h.get(19).map_or(String::new(), |v| v.to_string()),
+        own: h.get(20) == Some(&"1"),
+        deal: sponsor::Page::default(),
     };
     for l in lines {
         let f: Vec<&str> = l.split('\t').collect();
         if f.len() == 3 {
             g.works.push((f[0].parse().ok()?, f[1].parse().ok()?, f[2].parse().ok()?));
+        } else {
+            sponsor::decode_line(&mut g.deal, &f);
         }
     }
     Some(g)
@@ -303,6 +326,7 @@ pub unsafe fn test_places(n: i32) -> bool {
     for (off, v) in [(0x3c, n), (0x40, n / 4), (0x44, n)] {
         *((s + off) as *mut i32) = v;
     }
+    snap();
     true
 }
 
@@ -311,6 +335,7 @@ pub unsafe fn test_places(n: i32) -> bool {
 pub unsafe fn test_roof(on: bool) -> bool {
     let Some(s) = human_club_ptr().and_then(|c| stadium_of(c)) else { return false };
     *((s + 0x4c) as *mut u8) = on as u8;
+    snap();
     true
 }
 
@@ -322,32 +347,39 @@ pub unsafe fn remote(club: usize, kind: u8, amount: i32, own: bool, name: &[u8])
     if kind != 0 {
         log(&format!("stadium: order kind {kind} amount {amount} for club {club:#x}, own {own}"));
     }
-    if kind != 0 && own {
-        let g = ground(club, seed, s, String::new())?;
+    if own && matches!(kind, SPONSOR_ASK | SPONSOR_SIGN | NAMING_RIGHTS) {
+        said = sponsor::order(club, seed, s, !sharer(club, s).is_empty(), kind, amount);
+    } else if kind != 0 && own {
+        let g = ground(club, seed, s, String::new(), own)?;
+        let (size, plan) = split(kind, amount);
         said = match g.refusal(kind, amount) {
             Some(why) => why,
             None => {
-                let (cost, days) = (g.cost(kind, amount), price(kind, amount).1);
-                let now = if kind == NEW { deposit(cost) } else { cost };
+                let (cost, days) = (g.cost(kind, amount), price(kind, size).1);
+                let now = if kind == NEW { sponsor::down(cost, plan) } else { cost };
                 // (cmui.ini stadium_test_days=1: every work done the next day, for a test)
                 let days = if setting("stadium_test_days").as_deref() == Some("1") { 1 } else { days };
                 if finreport::pay_ground(club, now, false) {
                     #[allow(static_mut_refs)]
                     {
                         if kind == ITEM {
+                            let had = shop::kit(club);
                             let at = diary::MERCH.iter().position(|m| m.0 == seed).unwrap_or_else(|| {
-                                diary::MERCH.push((seed, 0, 0));
+                                diary::MERCH.push((seed, had.0, had.1));
                                 diary::MERCH.len() - 1
                             });
                             diary::MERCH[at].2 |= 1 << amount;
                         } else {
-                            diary::WORKS.push((seed, kind, amount, today() + days.max(1)));
+                            diary::WORKS.push((seed, kind, size, today() + days.max(1)));
                         }
                         if kind == NEW {
                             // (the order's month is the deposit's; a tab or line break would break the diary)
                             let (y, m) = (rd::<i16>(0xae2c92) as i32, diary::month_of(rd::<i16>(0xae2c90) as i32, rd::<i16>(0xae2c92) as i32));
                             diary::PAID.retain(|p| p.0 != seed);
-                            diary::PAID.push((seed, y, m));
+                            if plan == 0 {
+                                diary::PAID.push((seed, y, m));
+                            }
+                            sponsor::finance_new(seed, cost, plan, y, m);
                             let name: String = latin1(name).chars().filter(|c| !c.is_control()).take(40).collect();
                             diary::NAMES.retain(|n| n.0 != seed);
                             if !name.trim().is_empty() {
@@ -358,6 +390,11 @@ pub unsafe fn remote(club: usize, kind: u8, amount: i32, own: bool, name: &[u8])
                     diary::save_now();
                     if kind == ITEM {
                         format!("{} on sale from today", shop::ITEMS[amount as usize].0)
+                    } else if kind == NEW && plan == 1 {
+                        format!("Ordered and paid in full: ready in {}", span(days))
+                    } else if kind == NEW && plan > 1 {
+                        let (monthly, months) = sponsor::repayment(cost, plan);
+                        format!("Ordered: ready in {}; the loan: {} monthly payments of {}", span(days), months, g.money(monthly))
                     } else if kind == NEW {
                         format!("Ordered: ready in {}; the rest in {} monthly payment{}", span(days), instalment_months(days), if instalment_months(days) == 1 { "" } else { "s" })
                     } else {
@@ -369,11 +406,11 @@ pub unsafe fn remote(club: usize, kind: u8, amount: i32, own: bool, name: &[u8])
             }
         };
     }
-    Some(encode(&ground(club, seed, s, said)?).into_bytes())
+    Some(encode(&ground(club, seed, s, said, own)?).into_bytes())
 }
 
 #[allow(static_mut_refs)]
-unsafe fn ground(club: usize, seed: usize, s: usize, said: String) -> Option<Ground> {
+unsafe fn ground(club: usize, seed: usize, s: usize, said: String, own: bool) -> Option<Ground> {
     let money = finreport::money_now();
     let now = today();
     // (a room worked out by `room_of` goes into the record at once, so it stays put: worked out
@@ -405,6 +442,8 @@ unsafe fn ground(club: usize, seed: usize, s: usize, said: String) -> Option<Gro
         merch: finreport::merch_year(club),
         merch_pct: shop::pct(shop::kit(club).0, shop::kit(club).1) + shop::results_pct(club),
         shared: sharer(club, s),
+        own,
+        deal: sponsor::page(club, seed, s, own),
     })
 }
 
@@ -430,8 +469,9 @@ pub unsafe fn complete() -> bool {
             CONVERT => *at(0x40) = (*at(0x40) + amount).min(*at(0x3c)),
             ROOF => *((s + 0x4c) as *mut u8) = 1,
             SHOP => {
+                let had = shop::kit(base + seed * CLUB_SIZE);
                 let at = diary::MERCH.iter().position(|m| m.0 == seed).unwrap_or_else(|| {
-                    diary::MERCH.push((seed, 0, 0));
+                    diary::MERCH.push((seed, had.0, had.1));
                     diary::MERCH.len() - 1
                 });
                 diary::MERCH[at].1 = amount as u8;
@@ -445,18 +485,19 @@ pub unsafe fn complete() -> bool {
                 *at(0x44) = new_room(old_room, amount);
                 *((s + 0x4c) as *mut u8) = 1;
                 *((s + 0x4d) as *mut u8) = 1;
-                if let Some(n) = diary::NAMES.iter().find(|n| n.0 == seed) {
-                    let mut bytes = to_latin1(&n.1);
-                    bytes.truncate(50);
-                    bytes.push(0);
-                    std::ptr::copy_nonoverlapping(bytes.as_ptr(), (s + 4) as *mut u8, bytes.len());
+                // (a ground whose name is sold keeps the sold name; the typed one comes back after)
+                let typed = diary::NAMES.iter().find(|n| n.0 == seed).map_or(String::new(), |n| n.1.clone());
+                let financed = sponsor::financed(seed);
+                let name = sponsor::new_stadium_done(seed, &typed).unwrap_or(typed);
+                if !name.is_empty() {
+                    sponsor::set_ground_name(s, &name);
                 }
                 diary::NAMES.retain(|n| n.0 != seed);
                 // (the instalments still owed, at once: built sooner than paid, a test's one day)
                 let (cost, days) = price(NEW, amount);
                 let months = instalment_months(days);
                 let done = diary::PAID.iter().filter(|p| p.0 == seed).count() as i32 - 1;
-                if done < months {
+                if done < months && !financed {
                     let owed = (cost - deposit(cost)) / months as i64 * (months - done) as i64;
                     finreport::pay_ground(base + seed * CLUB_SIZE, owed, true);
                     log(&format!("stadium: the new stadium's last {} instalments ({owed}) paid at once by club {seed}", months - done));
@@ -470,6 +511,85 @@ pub unsafe fn complete() -> bool {
     true
 }
 
+/// Every ground as it was at the last tick: stadium record, its first club's seed, places, seats,
+/// roof, heating.
+static mut SNAP: Vec<(usize, usize, i32, i32, u8, u8)> = Vec::new();
+/// Its day: a game loaded (another, or this one back in time) is no growth.
+static mut SNAP_DAY: i32 = 0;
+
+/// Another game loaded (the diary's file changed): no snapshot to compare.
+pub unsafe fn forget_snap() {
+    SNAP_DAY = 0;
+}
+
+/// The grounds now (after the day's works: `complete`; a test's `places`).
+#[allow(static_mut_refs)]
+pub unsafe fn snap() {
+    let (base, count) = (rd::<usize>(CLUB_TABLE), rd::<i32>(CLUB_COUNT).clamp(0, 100_000) as usize);
+    if !readable(base, count * CLUB_SIZE) {
+        return;
+    }
+    SNAP.clear();
+    SNAP_DAY = today();
+    let mut seen = std::collections::HashSet::new();
+    for seed in 0..count {
+        let Some(s) = stadium_of(base + seed * CLUB_SIZE) else { continue };
+        if seen.insert(s) {
+            SNAP.push((s, seed, rd::<i32>(s + 0x3c), rd::<i32>(s + 0x40), rd::<u8>(s + 0x4c), rd::<u8>(s + 0x4d)));
+        }
+    }
+}
+
+/// The board's works (Azmaster87's idea, user 2026-12-15): the game grows a ground at once (at the
+/// season's end, `FinanceTable::season_end_club_update` 0x59cfa0); here the growth is undone and
+/// queued as works with their build time, so the Stadium View shows them under way and done on a
+/// date. The diary's tick, before `complete`. True: some were queued.
+#[allow(static_mut_refs)]
+pub unsafe fn board_works() -> bool {
+    let now = today();
+    // (a day or a holiday's weeks since the snapshot; else a save loaded: nothing grew)
+    if SNAP_DAY == 0 || !(1..=62).contains(&(now - SNAP_DAY)) || remote::CLIENT {
+        return false;
+    }
+    let mut queued = 0;
+    for &(s, seed, cap, seats, roof, heat) in SNAP.iter() {
+        if !readable(s, 78) {
+            continue;
+        }
+        let at = |o: usize| (s + o) as *mut i32;
+        let (cap2, seats2, roof2, heat2) = (*at(0x3c), *at(0x40), rd::<u8>(s + 0x4c), rd::<u8>(s + 0x4d));
+        let (dcap, dseats) = (cap2 - cap, seats2 - seats);
+        let mut works: Vec<(u8, i32)> = Vec::new();
+        if dcap > 0 {
+            let seated = dseats.clamp(0, dcap);
+            works.extend([(SEATS, seated), (STANDING, dcap - seated)]);
+            *at(0x3c) = cap;
+        }
+        if dseats > 0 {
+            works.push((CONVERT, dseats - dseats.clamp(0, dcap.max(0))));
+            *at(0x40) = seats.min(*at(0x3c));
+        }
+        if roof2 != 0 && roof == 0 {
+            works.push((ROOF, 0));
+            *((s + 0x4c) as *mut u8) = 0;
+        }
+        if heat2 != 0 && heat == 0 {
+            works.push((HEATING, 0));
+            *((s + 0x4d) as *mut u8) = 0;
+        }
+        for (kind, amount) in works.into_iter().filter(|w| w.1 > 0 || matches!(w.0, ROOF | HEATING)) {
+            if !diary::WORKS.iter().any(|w| w.0 == seed && w.1 == kind && w.2 == amount) {
+                diary::WORKS.push((seed, kind, amount, now + price(kind, amount).1.max(1)));
+                queued += 1;
+            }
+        }
+    }
+    if queued > 0 {
+        log(&format!("stadium: {queued} board works queued with their build time"));
+    }
+    queued > 0
+}
+
 /// The diary's daily tick (host): a new stadium's instalment once a month while it is built,
 /// paid also into debt (the club signed for it). True: one was paid.
 #[allow(static_mut_refs)]
@@ -480,7 +600,8 @@ pub unsafe fn instalments(year: i32, month: i32) -> bool {
         let (cost, days) = price(kind, amount);
         let months = instalment_months(days);
         let done = diary::PAID.iter().filter(|p| p.0 == seed).count() as i32 - 1; // (the deposit's month)
-        if done >= months || diary::PAID.contains(&(seed, year, month)) {
+        // (paid in full or by a loan: `sponsor.rs` pays it)
+        if done >= months || diary::PAID.contains(&(seed, year, month)) || sponsor::financed(seed) {
             continue;
         }
         let sum = (cost - deposit(cost)) / months as i64;
@@ -513,8 +634,11 @@ static mut LAST_ASK: u128 = 0;
 /// key since the last frame.
 static mut NEW_PICK: usize = 0;
 /// The order card shows the club shop; its two pills.
-static mut SHOP_VIEW: bool = false;
-static mut CARD_PILLS: Vec<((i32, i32, i32, i32), bool)> = Vec::new();
+/// The order card's view: 0 works, 1 the club shop, 2 sponsors (`sponsor.rs`); its pills.
+static mut CARD_VIEW: u8 = 0;
+static mut CARD_PILLS: Vec<((i32, i32, i32, i32), u8)> = Vec::new();
+/// The new stadium's finance plan picked (`sponsor::PLANS`).
+static mut PLAN: u8 = 0;
 static mut NAMING: bool = false;
 static mut TYPED: Vec<u8> = Vec::new();
 static mut ORDER_NOW: bool = false;
@@ -589,6 +713,10 @@ unsafe fn fetch(kind: u8, amount: i32, name: &[u8]) {
     let text = if remote::CLIENT {
         let mut k = key(b'!', &[CLUB as u32, kind as u32, amount as u32]);
         k.extend_from_slice(name);
+        // (an order clicked again, a sponsor's second +5%: asked anew, not the last answer)
+        if kind != 0 {
+            remote::forget(&k);
+        }
         ask_host(&k)
     } else {
         remote(CLUB, kind, amount, Some(CLUB) == human_club_ptr(), name)
@@ -607,6 +735,7 @@ pub unsafe fn open(club: usize) {
     TYPED.clear();
     fetch(0, 0, &[]);
     OPEN = GROUND.is_some();
+    log(&format!("stadium: open {club:#x} in {} ms, ground {}", OPENED_AT.map_or(0, |t| t.elapsed().as_millis()), OPEN));
 }
 
 /// One stand: its box, the share of seats (from the pitch side), roof, works; side 0 north, 1
@@ -785,7 +914,7 @@ unsafe fn surroundings(area: (i32, i32, i32, i32), foot: (i32, i32, i32, i32), g
     }
 }
 
-fn sep(v: i32) -> String {
+pub(crate) fn sep(v: i32) -> String {
     let d = v.unsigned_abs().to_string();
     let mut out = String::new();
     for (k, c) in d.chars().enumerate() {
@@ -1102,7 +1231,7 @@ unsafe fn rendered(r: (i32, i32, i32, i32), g: &Ground, f2: u32) -> bool {
         return false;
     }
     let works: Vec<u8> = g.works.iter().map(|w| w.0).collect();
-    let key = format!("{w}x{h} {} {} {} {:?} {:?} {} {} {}", g.capacity, g.seats, g.roof, g.colours, works, g.shop, g.club, g.name);
+    let key = format!("{w}x{h} {} {} {} {:?} {:?} {} {} {} {}", g.capacity, g.seats, g.roof, g.colours, works, g.shop, g.club, g.name, g.deal.sponsor);
     if SHOT.as_ref().is_none_or(|s| s.key != key) {
         let started = std::time::Instant::now();
         SHOT = compose(pack, g, w, h).map(|s| Shot { key: key.clone(), ..s });
@@ -1113,6 +1242,10 @@ unsafe fn rendered(r: (i32, i32, i32, i32), g: &Ground, f2: u32) -> bool {
                 // (the amateur ground's one roof is its stand's, the far one)
                 let on = if s.amateur { [c[0], c[1], c[2]] } else { [c[3], c[4], c[5]] };
                 roof_words(s, r, on, &to_latin1(&g.name.to_uppercase()));
+                // (the club sponsor on the far roof, Azmaster87's sponsor on the ground)
+                if !s.amateur && !g.deal.sponsor.is_empty() {
+                    roof_words(s, r, [c[0], c[1], c[2]], &to_latin1(&g.deal.sponsor.to_uppercase()));
+                }
             }
         }
         log(&format!("stadium: picture {key} made in {} ms", started.elapsed().as_millis()));
@@ -1609,23 +1742,34 @@ pub unsafe fn flip() {
     let o = (rx1, a.3 + m * 2, rx2, legend.1 - m * 2);
     card(o);
     icon(8, o.0 + pad + l / 2, o.1 + l, l * 8 / 10, [0x6c, 0xa8, 0xf0]);
-    text_at(o.0 + pad + l + m, o.1 + l / 3, o.1 + l * 5 / 3, head, WHITE, if SHOP_VIEW { b"CLUB SHOP".as_slice() } else { b"ORDER WORKS".as_slice() }, 0);
-    // WORKS | CLUB SHOP, at the card's top right
+    // (another club's ground: what it builds, its sponsor; nothing to order, Azmaster87's Stadium View)
+    if !g.own {
+        CARD_VIEW = 0;
+    }
+    let (title, sub): (&[u8], &[u8]) = match (g.own, CARD_VIEW) {
+        (false, _) => (b"STADIUM VIEW", b"THE CLUB'S WORKS AND PARTNERS"),
+        (_, 1) => (b"CLUB SHOP", b"MERCHANDISE: SELL MORE TO YOUR FANS"),
+        (_, 2) => (b"SPONSORS", b"A CLUB SPONSOR A SEASON, THE GROUND'S NAME"),
+        _ => (b"ORDER WORKS", b"INVEST IN STADIUM IMPROVEMENTS"),
+    };
+    text_at(o.0 + pad + l + m, o.1 + l / 3, o.1 + l * 5 / 3, head, WHITE, title, 0);
+    // WORKS | CLUB SHOP | SPONSORS, at the card's top right
     CARD_PILLS.clear();
-    {
+    if g.own {
         let ph = l * 9 / 10;
         let mut px = o.2 - pad;
-        for (label, shop_view) in [(b"CLUB SHOP".as_slice(), true), (b"WORKS".as_slice(), false)] {
+        let pills: [(&[u8], u8); 3] = if small { [(b"SPONSORS", 2), (b"SHOP", 1), (b"WORKS", 0)] } else { [(b"SPONSORS", 2), (b"CLUB SHOP", 1), (b"WORKS", 0)] };
+        for (label, view) in pills {
             let w = text_width(f1, label) + m * 3;
             let r = (px - w, o.1 + l / 2, px, o.1 + l / 2 + ph);
-            let on = SHOP_VIEW == shop_view;
+            let on = CARD_VIEW == view;
             gradient(r, if on { [0x2e, 0x58, 0x98] } else { [0x14, 0x19, 0x21] }, if on { [0x1a, 0x36, 0x66] } else { [0x10, 0x14, 0x1a] }, if on { [0x44, 0x72, 0xb8] } else { EDGE }, ph / 2 - 1);
             text_at((r.0 + r.2) / 2, r.1, r.3, f1, if on { WHITE } else { DIM }, label, 1);
-            CARD_PILLS.push((r, shop_view));
+            CARD_PILLS.push((r, view));
             px = r.0 - m / 2;
         }
     }
-    text_at(o.0 + pad, o.1 + l * 5 / 3, o.1 + l * 5 / 2, f1, DIM, if SHOP_VIEW { b"MERCHANDISE: SELL MORE TO YOUR FANS".as_slice() } else { b"INVEST IN STADIUM IMPROVEMENTS".as_slice() }, 0);
+    text_at(o.0 + pad, o.1 + l * 5 / 3, o.1 + l * 5 / 2, f1, DIM, sub, 0);
     BUTTONS.clear();
     STEPS.clear();
     // (less room left than chosen: the order is what is left, at its own price, user 2026-11-23:
@@ -1641,8 +1785,12 @@ pub unsafe fn flip() {
     let gold = ([0x8a, 0x66, 0x14], [0x52, 0x3a, 0x0a], [0xe0, 0xb8, 0x50]);
     let off = ([0x22, 0x27, 0x2f], [0x1a, 0x1e, 0x25], [0x30, 0x36, 0x40]);
     let lit = ([0x3a, 0x6c, 0xb4], [0x22, 0x44, 0x7e], [0x6a, 0x98, 0xe0]);
-    if SHOP_VIEW {
+    if !g.own {
+        view_card(&g, o, (ty, pad, l, m), (f1, f2, f3));
+    } else if CARD_VIEW == 1 {
         shop_view(&g, o, (ty, th, tw, gap, pad, l, m), (f1, f2, f3), [blue, gold, off, lit]);
+    } else if CARD_VIEW == 2 {
+        sponsor_view(&g, o, (ty, gap, pad, l, m), (f1, f2, f3), [blue, gold, off, lit]);
     } else {
     let sizes = sizes_above(g.capacity.max(new_size.unwrap_or(0) - 1));
     let show_new = (grow_left == 0 && g.pending(&[SEATS, STANDING]) == 0 && !sizes.is_empty()) || new_size.is_some();
@@ -1650,7 +1798,7 @@ pub unsafe fn flip() {
         NEW_PICK = NEW_PICK.min(sizes.len().saturating_sub(1));
         let size = new_size.or_else(|| sizes.get(NEW_PICK).copied()).unwrap_or(0);
         let (cost, days) = price(NEW, size);
-        let refused = g.refusal(NEW, size);
+        let refused = g.refusal(NEW, size + PLAN as i32 * 1_000_000);
         let armed = ARMED == Some(NEW);
         if refused.is_some() {
             NAMING = false;
@@ -1680,7 +1828,19 @@ pub unsafe fn flip() {
         let (under, under_ink) = match (&refused, armed, NAMING) {
             (_, _, true) => ("CLICK AGAIN OR PRESS ENTER TO ORDER (ESC: CANCEL)".to_string(), GOLD),
             (Some(why), _, _) => (short(why), [0x8a, 0x92, 0x9c]),
-            _ => (format!("{} NOW, THE REST MONTHLY  -  {} WEEKS", g.money(deposit(cost)), (days + 6) / 7), [0xb8, 0xc8, 0xe0]),
+            // (being built: how it is paid; else the plan picked, the pill under the tile)
+            _ if new_size.is_some() => (match g.deal.loan {
+                Some((monthly, left, years)) => format!("LOAN OVER {years} YEARS: {} A MONTH, {left} TO GO", g.money(monthly)),
+                None => format!("READY IN {} WEEKS", (days + 6) / 7),
+            }, [0xb8, 0xc8, 0xe0]),
+            _ => (match PLAN {
+                0 => format!("{} NOW, THE REST MONTHLY  -  {} WEEKS", g.money(deposit(cost)), (days + 6) / 7),
+                1 => format!("{} NOW, ALL OF IT  -  {} WEEKS", g.money(cost), (days + 6) / 7),
+                p => {
+                    let (monthly, months) = sponsor::repayment(cost, p);
+                    format!("{} NOW, THEN {} A MONTH FOR {} YEARS", g.money(sponsor::down(cost, p)), g.money(monthly), months / 12)
+                }
+            }, [0xb8, 0xc8, 0xe0]),
         };
         let under = to_latin1(&under);
         // (the smallest font, and the words up to what fits)
@@ -1693,9 +1853,17 @@ pub unsafe fn flip() {
         if refused.is_none() {
             BUTTONS.push((r, NEW, size));
         }
-        // - and + under it: the next size down or up
+        // - and + under it: the next size down or up; then how it is paid (a click: the next plan,
+        // Azmaster87's loans of 5, 10 and 20 years)
         if new_size.is_none() {
-            let (sy, half) = (ty + th + m / 2, (r.2 - r.0 - m) / 2);
+            let (sy, third) = (ty + th + m / 2, (r.2 - r.0 - m * 2) / 4);
+            let p = (r.0 + (third + m) * 2, sy, r.2, sy + l);
+            let lit_p = HOVER == Some(p);
+            gradient(p, if lit_p { [0x3a, 0x44, 0x52] } else { [0x2a, 0x31, 0x3c] }, if lit_p { [0x30, 0x38, 0x44] } else { [0x22, 0x28, 0x31] }, EDGE, 4);
+            let label = to_latin1(&format!("PAY: {}  >", sponsor::PLANS[PLAN as usize].0));
+            text_at((p.0 + p.2) / 2, p.1, p.3, fit(&[f2, f1], &label, p.2 - p.0 - 8), WHITE, &label, 1);
+            STEPS.push((p, PLAN_STEP, 1));
+            let half = third;
             for (j, (sign, d)) in [("-", -1), ("+", 1)].into_iter().enumerate() {
                 let s = (r.0 + j as i32 * (half + m), sy, r.0 + j as i32 * (half + m) + half, sy + l);
                 let can = (0..sizes.len() as i32).contains(&(NEW_PICK as i32 + d));
@@ -1991,8 +2159,8 @@ pub unsafe fn input(mx: i32, my: i32, released: bool) -> Option<bool> {
     if !released || OPENED_AT.is_some_and(|t| t.elapsed().as_millis() < 300) {
         return Some(false);
     }
-    if let Some(&(_, shop_view)) = CARD_PILLS.iter().find(|v| inside(v.0)) {
-        (SHOP_VIEW, ARMED, NAMING) = (shop_view, None, false);
+    if let Some(&(_, view)) = CARD_PILLS.iter().find(|v| inside(v.0)) {
+        (CARD_VIEW, ARMED, NAMING) = (view, None, false);
         return Some(true);
     }
     if let Some(&(_, full)) = VIEW_PILLS.iter().find(|v| inside(v.0)) {
@@ -2008,6 +2176,11 @@ pub unsafe fn input(mx: i32, my: i32, released: bool) -> Option<bool> {
         return Some(true);
     }
     if let Some(&(_, kind, d)) = STEPS.iter().find(|s| inside(s.0)) {
+        if kind == PLAN_STEP {
+            PLAN = (PLAN + 1) % sponsor::PLANS.len() as u8;
+            ARMED = None;
+            return Some(true);
+        }
         if kind == NEW {
             NEW_PICK = (NEW_PICK as i32 + d).max(0) as usize;
             (ARMED, NAMING) = (None, false);
@@ -2031,8 +2204,15 @@ pub unsafe fn input(mx: i32, my: i32, released: bool) -> Option<bool> {
             return Some(true);
         }
         NAMING = false;
-        // (real money: the first click asks, the second orders; an item: the same item twice)
-        if ARMED == Some(kind) && (kind != ITEM || ARMED_ITEM == amount as usize) {
+        // (a request for more costs nothing: at once)
+        if kind == SPONSOR_ASK {
+            ARMED = None;
+            fetch(kind, amount, &[]);
+            return Some(true);
+        }
+        // (real money: the first click asks, the second orders; an item, an offer, a term: the
+        // same one twice)
+        if ARMED == Some(kind) && (!matches!(kind, ITEM | SPONSOR_SIGN | NAMING_RIGHTS) || ARMED_ITEM == amount as usize) {
             ARMED = None;
             fetch(kind, amount, &[]);
         } else {
@@ -2301,6 +2481,260 @@ unsafe fn shop_view(g: &Ground, o: (i32, i32, i32, i32), (ty, _th, _tw, gap, pad
     text_at(o.0 + pad, note_y, note_y + l, fit(&[f2, f1], &note, o.2 - o.0 - pad * 2), if g.said.is_empty() { [0xb0, 0xb8, 0xc4] } else { GOLD }, &note, 0);
 }
 
+/// A club's sponsor this season for its shirt (the kit designer): the ground page's last answer
+/// for it (a client's own club: the host keeps the deals), else `sponsor::current`.
+#[allow(static_mut_refs)]
+pub unsafe fn sponsor_of(club: usize) -> Option<String> {
+    if let Some(g) = GROUND.as_ref().filter(|_| CLUB == club) {
+        return (!g.deal.sponsor.is_empty()).then(|| g.deal.sponsor.clone());
+    }
+    sponsor::current(club).filter(|s| !s.is_empty())
+}
+
+/// The date `days` from today, as words ("12 March 2027").
+unsafe fn date_after(days: i32) -> String {
+    let (mut d, mut y) = (rd::<i16>(0xae2c90) as i32 + days.max(0), rd::<i16>(0xae2c92) as i32);
+    let len = |y: i32| if y % 4 == 0 && (y % 100 != 0 || y % 400 == 0) { 366 } else { 365 };
+    while d >= len(y) {
+        d -= len(y);
+        y += 1;
+    }
+    finreport::date_text(d, y)
+}
+
+/// A work as words, and the ground's places once it is done.
+fn work_words(g: &Ground, w: (u8, i32, i32)) -> (String, Option<i32>) {
+    match w.0 {
+        SEATS => (format!("Expansion in progress: +{} seats", sep(w.1)), Some(g.capacity + w.1)),
+        STANDING => (format!("Expansion in progress: +{} standing places", sep(w.1)), Some(g.capacity + w.1)),
+        CONVERT => (format!("{} standing places to seats", sep(w.1)), None),
+        ROOF => ("A roof on every stand".into(), None),
+        NEW => (format!("A new stadium of {} seats", sep(w.1)), Some(w.1)),
+        SHOP => (shop::LEVELS[(w.1 as usize).min(3)].0.to_string(), None),
+        _ => ("Under-soil heating".into(), None),
+    }
+}
+
+/// Another club's ground (Azmaster87's Stadium View): its works with their completion dates and
+/// new capacity, its sponsor and the ground's name; nothing to order.
+unsafe fn view_card(g: &Ground, o: (i32, i32, i32, i32), (ty, pad, l, m): (i32, i32, i32, i32), (f1, f2, _f3): (u32, u32, u32)) {
+    let (x, w) = (o.0 + pad, o.2 - o.0 - pad * 2);
+    let mut y = ty - l / 2;
+    let line = |y: i32, h: i32, font: u32, ink: [u8; 3], s: &str| {
+        let t = to_latin1(s);
+        text_at(x, y, y + h, fit(&[font, f1], &t, w), ink, &t, 0);
+    };
+    line(y, l, f1, DIM, "WORKS UNDER WAY");
+    y += l;
+    if g.works.is_empty() {
+        line(y, l, f2, LIGHT, "No works under way");
+        y += l * 3 / 2;
+    }
+    for &wk in g.works.iter().take(3) {
+        let (what, places) = work_words(g, wk);
+        fill(x, y, x + w, y + 1, EDGE);
+        line(y + 2, l, f2, WHITE, &what);
+        let when = match places {
+            Some(n) => format!("Completion: {}  -  new capacity: {}", date_after(wk.2), sep(n)),
+            None => format!("Completion: {}", date_after(wk.2)),
+        };
+        line(y + l, l, f1, WORKS, &when);
+        y += l * 2 + m / 2;
+    }
+    y += m;
+    fill(x, y, x + w, y + 1, EDGE);
+    line(y + m / 2, l, f1, DIM, "PARTNERS");
+    y += l + m / 2;
+    // (three tiles, user 2026-12-16 "improve partners a little", as the Kits page's cards: the
+    // shirt sponsor's logo on a white board, the kit maker's in white, the ground's name)
+    let loan_h = if g.deal.loan.is_some() { l + m / 2 } else { 0 };
+    let gap = m;
+    let tw = (w - 2 * gap) / 3;
+    let th = (o.3 - pad - y - loan_h - l * 2).min(tw * 60 / 100).max(l * 2);
+    let r = (l / 4).max(3);
+    let maker = if on(KITS) { kits::maker_of(CLUB) } else { 0 };
+    let ground = match &g.deal.rights {
+        Some((n, _)) => n.clone(),
+        None => g.name.clone(),
+    };
+    let unders = [
+        if g.deal.sponsor.is_empty() { "None this season".to_string() } else { g.deal.sponsor.clone() },
+        kits::MAKERS[maker as usize].to_string(),
+        match &g.deal.rights {
+            Some((_, until)) => format!("Naming rights until {until}"),
+            None => "The club's own name".to_string(),
+        },
+    ];
+    for (i, title) in ["SHIRT SPONSOR", "KIT MANUFACTURER", "GROUND NAME"].iter().enumerate() {
+        let tx = x + i as i32 * (tw + gap);
+        let (t1, t2) = (y + l, y + l + th);
+        let t = to_latin1(title);
+        text_at(tx, y, y + l, fit(&[f1], &t, tw), DIM, &t, 0);
+        let inset = (tx + r * 2, t1 + r * 2, tx + tw - r * 2, t2 - r * 2);
+        let board = i == 0 && !g.deal.sponsor.is_empty();
+        rounded(tx, t1, tx + tw, t2, if board { [0xf6, 0xf6, 0xf4] } else { EDGE }, r);
+        if !board {
+            rounded(tx + 1, t1 + 1, tx + tw - 1, t2 - 1, [0x1c, 0x22, 0x2c], r - 1);
+        }
+        let big = |s: &str, ink: [u8; 3]| {
+            let s = to_latin1(s);
+            let font = fit(&[_f3, f2, f1], &s, tw - r * 4);
+            text_at(tx + tw / 2, t1, t2, font, ink, &clip_text(font, &s, tw - r * 4), 1);
+        };
+        match i {
+            0 if board => {
+                if !sponsor::draw_logo(&g.deal.sponsor, inset, false) {
+                    big(&g.deal.sponsor.to_uppercase(), [0x1a, 0x1a, 0x1c]);
+                }
+            }
+            1 if maker != 0 => {
+                if !sponsor::draw_logo_ink(kits::MAKERS[maker as usize], inset, WHITE) {
+                    big(kits::MAKERS[maker as usize], WHITE);
+                }
+            }
+            0 | 1 => big("-", DIM),
+            _ => big(&ground, WHITE),
+        }
+        let u = to_latin1(&unders[i]);
+        let font = fit(&[f2, f1], &u, tw);
+        text_at(tx + tw / 2, t2, t2 + l, font, if i == 2 { LIGHT } else { WHITE }, &clip_text(font, &u, tw), 1);
+    }
+    y += l * 2 + th + m / 2;
+    if let Some((monthly, left, years)) = g.deal.loan {
+        line(y, l, f1, LIGHT, &format!("Stadium loan over {years} years: {} a month, {left} payments to go", g.money(monthly)));
+    }
+}
+
+/// The sponsors (Azmaster87's Stadium Builder v2 idea, our figures): the season's five offers, two
+/// requests each for 5, 10 or 20 % more, one signed; the ground's name for 10, 15 or 20 years.
+#[allow(static_mut_refs)]
+unsafe fn sponsor_view(g: &Ground, o: (i32, i32, i32, i32), (ty, gap, pad, l, m): (i32, i32, i32, i32, i32), (f1, f2, _f3): (u32, u32, u32), [blue, gold, off, lit]: [([u8; 3], [u8; 3], [u8; 3]); 4]) {
+    let small = screen().1 < 750;
+    let (x0, x1) = (o.0 + pad, o.2 - pad);
+    let d = &g.deal;
+    let signed = d.offers.iter().find(|o| (sponsor::SIGNED..=sponsor::MISSED).contains(&o.state));
+    let top = match signed {
+        Some(s) => format!("THIS SEASON: {} ({})", s.name().to_uppercase(), if s.goal == 0 { "no bonus".to_string() } else { s.requirement() }),
+        None if d.offers.is_empty() => "NO OFFERS: SPONSORS COME TO A MANAGER'S OWN CLUB".into(),
+        None => "PICK ONE OF THE SEASON'S FIVE OFFERS".into(),
+    };
+    let top = to_latin1(&top);
+    let y0 = ty - l / 2;
+    text_at(x0, y0, y0 + l, fit(&[f2, f1], &top, x1 - x0), if signed.is_some() { GREEN } else { WHITE }, &top, 0);
+    let note_y = o.3 - m - l;
+    let name_h = l * 3 / 2;
+    let name_y = note_y - m - name_h;
+    let list_y = y0 + l + m / 2;
+    let rh = ((name_y - m - list_y) / 5 - m / 2).max(l);
+    let green = ([0x1c, 0x3a, 0x2a], [0x14, 0x2a, 0x1e], [0x3c, 0xc8, 0x6e]);
+    let bw = ((x1 - x0) * if small { 10 } else { 8 } / 100).max(l * 2);
+    for (k, off_) in d.offers.iter().enumerate().take(5) {
+        let y = list_y + k as i32 * (rh + m / 2);
+        let r = (x0, y, x1, y + rh);
+        let open = off_.state == sponsor::OPEN && signed.is_none();
+        let bg = if (sponsor::SIGNED..=sponsor::MISSED).contains(&off_.state) { green } else if open { ([0x18, 0x1e, 0x28], [0x12, 0x17, 0x1e], EDGE) } else { off };
+        gradient(r, bg.0, bg.1, bg.2, 5);
+        // the buttons at the right: +5% +10% +20% (while requests are left) and SIGN
+        let mut bx = r.2 - m / 2;
+        let mut buttons: Vec<(u8, i32, String)> = Vec::new();
+        if open {
+            buttons.push((SPONSOR_SIGN, k as i32, "SIGN".into()));
+            if off_.left > 0 {
+                for step in [3u8, 2, 1] {
+                    buttons.push((SPONSOR_ASK, k as i32 * 10 + step as i32, format!("+{}%", sponsor::step_pct(step))));
+                }
+            }
+        }
+        for (kind, amount, label) in &buttons {
+            let b = (bx - bw, r.1 + m / 2, bx, r.3 - m / 2);
+            let armed = ARMED == Some(*kind) && ARMED_ITEM == *amount as usize;
+            let (t, bt, e) = if armed { gold } else if HOVER == Some(b) { lit } else { blue };
+            gradient(b, t, bt, e, 4);
+            let label = to_latin1(if armed { "SURE?" } else { label });
+            text_at((b.0 + b.2) / 2, b.1, b.3, fit(&[f2, f1], &label, bw - 4), WHITE, &label, 1);
+            BUTTONS.push((b, *kind, *amount));
+            bx = b.0 - m / 2;
+        }
+        // the offer: name and state, then the money and the objective
+        // (the sponsor's logo at the left, when it has one)
+        let lw = (rh - m) * 3;
+        let tx = if sponsor::draw_logo(off_.name(), (r.0 + m / 2, r.1 + m / 2, r.0 + m / 2 + lw, r.3 - m / 2), true) { r.0 + m + lw } else { r.0 + m };
+        let room = bx - m - tx;
+        let state = match off_.state {
+            sponsor::WITHDRAWN => "WITHDRAWN".to_string(),
+            sponsor::DECLINED => "DECLINED".to_string(),
+            sponsor::SIGNED => "SIGNED".to_string(),
+            sponsor::PAID => "BONUS PAID".to_string(),
+            sponsor::MISSED => "BONUS MISSED".to_string(),
+            _ if off_.left == 0 => "NO REQUESTS LEFT".to_string(),
+            _ => format!("{} REQUEST{} LEFT", off_.left, if off_.left == 1 { "" } else { "S" }),
+        };
+        let name = to_latin1(&off_.name().to_uppercase());
+        let nf = fit(&[f2, f1], &name, room / 2);
+        text_at(tx, r.1, r.1 + rh / 2, nf, if open || bg == green { WHITE } else { DIM }, &name, 0);
+        let sx = tx + text_width(nf, &name) + m;
+        // (the sponsor's answer and the requests left; the state alone when both do not fit: the
+        // answer is in the line under the offers too, 2026-12-15)
+        let full = to_latin1(&if off_.said.is_empty() || off_.state >= sponsor::SIGNED { state.clone() } else { format!("{}  -  {}", off_.said.to_uppercase(), state) });
+        let said = if text_width(f1, &full) <= room - (sx - tx) { full } else { clip_text(f1, &to_latin1(&state), room - (sx - tx)) };
+        text_at(sx, r.1, r.1 + rh / 2, f1, if off_.said.starts_with("Accepted") || off_.said.starts_with("Counter") { GOLD } else { DIM }, &said, 0);
+        let (gm, bm, goal) = (g.money(off_.guarantee), g.money(off_.bonus), off_.requirement().to_uppercase());
+        let forms = if off_.goal == 0 {
+            vec![format!("GUARANTEED {gm}  -  NO BONUS"), format!("{gm}, NO BONUS")]
+        } else {
+            vec![format!("GUARANTEED {gm}  -  BONUS {bm}: {goal}"), format!("{gm} + BONUS {bm}: {goal}"), format!("{gm} + {bm}: {goal}")]
+        };
+        // (the longest that fits left of the buttons, else the shortest cut: with the logo the
+        // goal was cut to "WI", 2026-12-15)
+        let forms: Vec<Vec<u8>> = forms.iter().map(|f| to_latin1(f)).collect();
+        let money = forms.iter().find(|f| text_width(f1, f) <= room).cloned().unwrap_or_else(|| clip_text(f1, forms.last().unwrap(), room));
+        text_at(tx, r.1 + rh / 2, r.3, f1, LIGHT, &money, 0);
+    }
+    // the ground's name
+    let nr = (x0, name_y, x1, name_y + name_h);
+    gradient(nr, [0x18, 0x1e, 0x28], [0x12, 0x17, 0x1e], EDGE, 5);
+    let mut bx = nr.2 - m / 2;
+    if d.rights.is_none() && g.shared.is_empty() {
+        let tw3 = ((x1 - x0) * if small { 17 } else { 15 } / 100).max(l * 3);
+        for &(years, sum) in d.naming.iter().rev() {
+            let b = (bx - tw3, nr.1 + m / 2, bx, nr.3 - m / 2);
+            let armed = ARMED == Some(NAMING_RIGHTS) && ARMED_ITEM == years as usize;
+            let (t, bt, e) = if armed { gold } else if HOVER == Some(b) { lit } else { blue };
+            gradient(b, t, bt, e, 4);
+            // (the longest form that fits: at 1280x800 "3 YEARS: $874,800" ran over the next
+            // button, 2026-12-15)
+            let forms: Vec<Vec<u8>> = if armed { vec!["CLICK AGAIN TO SELL".into(), "SURE?".into()] } else { vec![format!("{years} YEARS: {}", g.money(sum)), format!("{years}Y {}", g.money(sum)), format!("{years}Y {}", finreport::Money { symbol: g.symbol.clone(), rate: g.rate }.millions(sum))] }.iter().map(|s: &String| to_latin1(s)).collect();
+            let label = forms.iter().find(|f| text_width(f1, f) <= tw3 - 6).cloned().unwrap_or_else(|| clip_text(f1, forms.last().unwrap(), tw3 - 6));
+            text_at((b.0 + b.2) / 2, b.1, b.3, fit(&[f2, f1], &label, tw3 - 6), WHITE, &label, 1);
+            BUTTONS.push((b, NAMING_RIGHTS, years));
+            bx = b.0 - gap / 2;
+        }
+    }
+    let words = match (&d.rights, g.shared.is_empty()) {
+        (Some((n, until)), _) => format!("GROUND NAME SOLD: {} UNTIL {until}", n.to_uppercase()),
+        (None, false) => "A SHARED GROUND'S NAME CANNOT BE SOLD".into(),
+        (None, true) if d.naming.is_empty() => "NAMING RIGHTS".into(),
+        (None, true) => format!("NAMING RIGHTS: \"{}\"", d.naming_name.to_uppercase()),
+    };
+    let words = clip_text(f1, &to_latin1(&words), bx - m - nr.0 - m);
+    text_at(nr.0 + m, nr.1, nr.3, fit(&[f2, f1], &words, bx - m - nr.0 - m), WHITE, &words, 0);
+    // how it works (or the answer to the last request); the short form when the long one does
+    // not fit (1280x800 ran it off the card), cut as the last resort
+    let long = "Two requests an offer for 5, 10 or 20% more. The guarantee is paid at signing, the bonus after the season.";
+    let short = "Two requests an offer; the guarantee at signing, the bonus after the season.";
+    let note = if !g.said.is_empty() {
+        g.said.clone()
+    } else if !d.last.is_empty() {
+        d.last.clone()
+    } else if small || text_width(f1, long.as_bytes()) > x1 - x0 {
+        short.into()
+    } else {
+        long.into()
+    };
+    let note = clip_text(f1, &to_latin1(&note), x1 - x0);
+    text_at(x0, note_y, note_y + l, fit(&[f2, f1], &note, x1 - x0), if g.said.is_empty() { [0xb0, 0xb8, 0xc4] } else { GOLD }, &note, 0);
+}
+
 /// Which item is armed (the two clicks of an order: kind ITEM and its index).
 static mut ARMED_ITEM: usize = 0;
 
@@ -2312,7 +2746,7 @@ unsafe fn order_new() {
     let Some(&size) = sizes.get(NEW_PICK.min(sizes.len().saturating_sub(1))) else { return };
     let name = std::mem::take(&mut TYPED);
     (ARMED, NAMING) = (None, false);
-    fetch(NEW, size, &name);
+    fetch(NEW, size + PLAN as i32 * 1_000_000, &name);
 }
 
 #[cfg(test)]

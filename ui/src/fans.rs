@@ -34,7 +34,7 @@ static mut FILE: String = String::new();
 #[allow(static_mut_refs)]
 unsafe fn load() {
     let Some(game) = challenge::game_number() else { return };
-    let file = format!("cmui_fans_{game:08x}.txt");
+    let file = crate::tidy::path("cmui_fans", game, "txt");
     if file == FILE {
         return;
     }

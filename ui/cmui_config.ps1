@@ -42,7 +42,7 @@ $switches = @(
     @('form_timeline', 'Form', 'The last five results as W, D and L pills in the club header.'),
     @('match_card', 'Match Card', 'Before your match: both clubs, their places, last five and meetings this season.'),
     @('season_review', 'Season Review', 'On 1 July a card on your season just over: place, record, stars, signings.'),
-    @('national_pool', 'National Pool', 'National team: every player of the country in the Assistant menu, + to the Short List. Needs Assistant Pick.'),
+    @('national_pool', 'National Pool', 'National team: every player of the country in the Assistant menu, A / B / U21 call-ups, the assistant picks the squads. Needs Assistant Pick.'),
     @('saved_lineups', 'Saved Line-ups', 'Squad screen: save line-ups 1 / 2 / 3, load them (stand-ins for who cannot play), Fill subs. Needs Assistant Pick.'),
     @('flat_buttons', 'Flat Buttons', 'Buttons flat with soft corners, tabs a bar with the open tab in gold, list cells without a box. Needs Modern Buttons.'),
     @('pl_report', 'P&L Report', 'Finances tab: a button for a signed profit and loss report (Accountants & Co), notes from how the club is doing. Needs Crests and Profile.'),
@@ -51,7 +51,9 @@ $switches = @(
     @('fans', 'Supporters'' Mood', 'Club header gauge of the fans'' mood, a monthly Supporters'' Trust letter; crowds and merchandise move with it (changes the game).'),
     @('next_five', 'Next Five Fixtures', 'Club header: the next five fixtures as chips coloured by how hard the opponent is.'),
     @('milestones', 'Birthdays and Milestones', 'News items for a player''s birthday and club milestones (games, goals).'),
-    @('instant_result', 'Instant Result', 'Match screen, before kick-off: a button that plays the match at once, your line-up, the assistant''s substitutions. Single player only.')
+    @('instant_result', 'Instant Result', 'Match screen, before kick-off: a button that plays the match at once, your line-up, the assistant''s substitutions. Single player only.'),
+    @('kits', 'Kit Designer', 'Squad screen Assistant menu: design home and away kits (once a season from 1 June); the tactics pitch shows the kit for the next match, with kit clash. Needs Assistant Pick.'),
+    @('faster_days', 'Faster Days', 'Loads the records the AI transfer search needs ahead of time (Bosman Edition idea). The game makes the same decisions.')
 )
 $extras = @(
     @('hide_ca_pa', 'Hide CA/PA', 'Hide the CA and PA stars on profiles (also the Hide button in the game).'),

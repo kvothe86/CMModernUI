@@ -342,6 +342,8 @@ pub unsafe fn note_text(x1: i32, y1: i32, x2: i32, y2: i32, font: u32, t: &[u8])
     let (_, sh) = screen();
     if t == b"View" && y1 < sh / 3 && x2 - x1 > 60 {
         VIEW_SEEN = Some((x1, y1, x2, y2, font));
+    } else if t == b"Training Ground" {
+        GENERAL_SEEN = true;
     } else if t == b"This Month" || t == b"Last Month" {
         FIN_SEEN = true;
     }
@@ -1140,6 +1142,29 @@ pub unsafe fn add_merch(club: usize, sum: i64) -> bool {
     true
 }
 
+/// Other income paid in (a sponsor's payment, naming rights, `sponsor.rs`): this month's and this
+/// year's other-income lines (+0xb4 / +0x154, where the game pays its windfalls) and the bank.
+pub unsafe fn add_other_income(club: usize, sum: i64) -> bool {
+    let Some(record) = record_of(club) else { return false };
+    if !(0..=i32::MAX as i64).contains(&sum) {
+        return false;
+    }
+    for at in [0xb4, 0x154] {
+        let p = (record + at) as *mut i32;
+        p.write_unaligned(p.read_unaligned().wrapping_add(sum as i32));
+    }
+    let balance = (record as *const i64).read_unaligned();
+    (record as *mut i64).write_unaligned(balance + sum);
+    true
+}
+
+/// A club's turnover (gate, season tickets, TV, merchandise) this year and last year.
+pub unsafe fn turnovers(club: usize) -> (i64, i64) {
+    let Some(record) = record_of(club) else { return (0, 0) };
+    let rec = std::slice::from_raw_parts(record as *const u8, RECORD);
+    (column(rec, BLOCKS[2]).turnover(), column(rec, BLOCKS[3]).turnover())
+}
+
 /// A test script's money (`money n` in cmui.click): the bank balance only, no income line.
 pub unsafe fn add_money(club: usize, sum: i64) -> bool {
     let Some(club) = club_ptr(club) else { return false };
@@ -1251,7 +1276,7 @@ unsafe fn button_rect() -> Option<(i32, i32, i32, i32, u32)> {
 /// One of cmui's own pages is over the screen: the Finances tab is still the game's under it, and
 /// the button stood on CM Challenge's page (user 2026-11-22).
 pub(crate) fn covered() -> bool {
-    challenge::page_open() || coach::page_open() || season::page_open() || natpool::page_open() || teletext::page_open() || stadium::page_open() || dashboard::page_open() || paper::page_open() || draw::page_open()
+    challenge::page_open() || coach::page_open() || season::page_open() || natpool::page_open() || kits::page_open() || teletext::page_open() || stadium::page_open() || dashboard::page_open() || paper::page_open() || draw::page_open()
 }
 
 /// The flip pass: the button while the money views show, the report while it is open.
@@ -1260,14 +1285,20 @@ pub unsafe fn flip(full_frame: bool) {
     retry();
     let fin = std::mem::take(&mut FIN_SEEN);
     let view = VIEW_SEEN.take();
-    if fin {
+    // (any club's General Info: the Stadium button alone beside View, user 2026-12-15: the
+    // header's chip was easy to miss)
+    let general = std::mem::take(&mut GENERAL_SEEN) && (on(STADIUM) || on(KITS)) && !fin;
+    if fin || general {
         if let Some(v) = view {
-            BUTTON = Some(v);
+            (BUTTON, GENERAL) = (Some(v), general);
         }
-    } else if full_frame {
+    }
+    if !fin && full_frame {
         // (another tab of the club screen is the same screen: the report stayed over it, user
         // 2026-11-22; a whole frame without the money views closes it)
-        BUTTON = None;
+        if !general {
+            BUTTON = None;
+        }
         // (the physio's and the youth coach's reports are the squad screen's, not the money views')
         if PAGE == PAGE_PL || PAGE == PAGE_PLAN {
             OPEN = false;
@@ -1282,9 +1313,14 @@ pub unsafe fn flip(full_frame: bool) {
     }
     let Some(b) = button_rect() else { return };
     let (blue, hover) = ([0x2c, 0x46, 0x6a], [0x3a, 0x5a, 0x86]);
-    let mut buttons = vec![(b, BTN_HOVER, "P&L report"), (plan_rect(b), PLAN_HOVER, "Contracts")];
-    if on(STADIUM) {
+    // (General Info: Stadium and Kits; Finances: P&L and Contracts, the Stadium button only on
+    // General Info, user 2026-12-16: "beetje dom om op 2 plekken te hebben")
+    let mut buttons = if GENERAL { vec![] } else { vec![(b, BTN_HOVER, "P&L report"), (plan_rect(b), PLAN_HOVER, "Contracts")] };
+    if GENERAL && on(STADIUM) {
         buttons.push((stadium_rect(b), STADIUM_HOVER, "Stadium"));
+    }
+    if GENERAL && on(KITS) {
+        buttons.push((kits_rect(b), KITS_HOVER, "Kits"));
     }
     for (b, lit, label) in buttons {
         fill(b.0, b.1, b.2, b.3, if lit { hover } else { blue });
@@ -1293,13 +1329,23 @@ pub unsafe fn flip(full_frame: bool) {
     }
 }
 
-/// The Stadium button (switch `stadium`), right of Contracts.
+/// The Stadium button (switch `stadium`) on General Info, where View stands.
 unsafe fn stadium_rect(b: (i32, i32, i32, i32, u32)) -> (i32, i32, i32, i32, u32) {
-    let p = plan_rect(b);
     let w = text_width(b.4, b"Stadium") + 56;
-    (p.2 + 10, b.1, p.2 + 10 + w, b.3, b.4)
+    (b.0, b.1, b.0 + w, b.3, b.4)
 }
 static mut STADIUM_HOVER: bool = false;
+
+/// The Kits button (switch `kits`) on General Info, right of Stadium.
+unsafe fn kits_rect(b: (i32, i32, i32, i32, u32)) -> (i32, i32, i32, i32, u32) {
+    let x = if on(STADIUM) { stadium_rect(b).2 + 10 } else { b.0 };
+    (x, b.1, x + text_width(b.4, b"Kits") + 56, b.3, b.4)
+}
+static mut KITS_HOVER: bool = false;
+/// The button stands on General Info (the Stadium button alone); the club's Training Ground row
+/// was drawn this frame.
+static mut GENERAL: bool = false;
+static mut GENERAL_SEEN: bool = false;
 
 /// The Contracts button, right of the P&L report's.
 unsafe fn plan_rect(b: (i32, i32, i32, i32, u32)) -> (i32, i32, i32, i32, u32) {
@@ -1397,6 +1443,14 @@ unsafe fn retry() {
     }
 }
 
+/// Opens a club's ground (the club header's Stadium chip); a client asks again as the host answers.
+pub unsafe fn open_stadium(club: usize) {
+    stadium::open(club);
+    if !stadium::page_open() {
+        ask_again(RETRY_STADIUM, club);
+    }
+}
+
 /// A page of this module is open.
 pub fn page_shown() -> bool {
     unsafe { OPEN }
@@ -1437,10 +1491,23 @@ pub unsafe fn input(mx: i32, my: i32, released: bool) -> Option<bool> {
         }
         let b = button_rect()?;
         let p = plan_rect(b);
-        let (over, over_plan) = (inside((b.0, b.1, b.2, b.3)), inside((p.0, p.1, p.2, p.3)));
-        let st = stadium_rect(b);
-        let over_stadium = on(STADIUM) && inside((st.0, st.1, st.2, st.3));
-        let changed = (std::mem::replace(&mut BTN_HOVER, over) != over) | (std::mem::replace(&mut PLAN_HOVER, over_plan) != over_plan) | (std::mem::replace(&mut STADIUM_HOVER, over_stadium) != over_stadium);
+        let (over, over_plan) = (!GENERAL && inside((b.0, b.1, b.2, b.3)), !GENERAL && inside((p.0, p.1, p.2, p.3)));
+        let (st, kt) = (stadium_rect(b), kits_rect(b));
+        let over_stadium = GENERAL && on(STADIUM) && inside((st.0, st.1, st.2, st.3));
+        let over_kits = GENERAL && on(KITS) && inside((kt.0, kt.1, kt.2, kt.3));
+        let changed = (std::mem::replace(&mut BTN_HOVER, over) != over) | (std::mem::replace(&mut PLAN_HOVER, over_plan) != over_plan) | (std::mem::replace(&mut STADIUM_HOVER, over_stadium) != over_stadium) | (std::mem::replace(&mut KITS_HOVER, over_kits) != over_kits);
+        // the club's kits: the own club's in the Kit Designer, another's to look at (`kits.rs`)
+        if released && over_kits {
+            *(LEFT_CLICK as *mut u32) = 0;
+            if let Some(club) = [screen_param(0), SQUAD_CLUB, human_club_ptr().unwrap_or(0)].into_iter().find_map(|p| club_ptr(p)) {
+                if human_club_ptr() == Some(club) {
+                    kits::open(club);
+                } else {
+                    kits::open_view(club, sponsor::human_clubs().contains(&club));
+                }
+            }
+            return Some(true);
+        }
         // the ground, its own page (`stadium.rs`), of the club the screen shows
         if released && over_stadium {
             *(LEFT_CLICK as *mut u32) = 0;

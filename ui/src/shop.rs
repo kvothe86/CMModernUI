@@ -32,10 +32,18 @@ pub fn pct(level: u8, items: u8) -> i32 {
     LEVELS[level.min(3) as usize].1 + (0..4).filter(|k| items & 1 << k != 0).map(|k| ITEMS[k].1).sum::<i32>()
 }
 
+static mut DAY: i32 = -1;
+
+/// Ask again: another game is loaded (`diary.rs`). A list kept from before the load, on the same
+/// date, left a human's own club priced as a computer club's: its items bought, never on sale
+/// (user's test 2026-12-15).
+pub unsafe fn forget() {
+    DAY = -1;
+}
+
 /// The human managers' clubs today (asked once a game day).
 #[allow(static_mut_refs)]
 unsafe fn humans() -> &'static [usize] {
-    static mut DAY: i32 = -1;
     static mut CLUBS: Vec<usize> = Vec::new();
     let day = rd::<i16>(0xae2c92) as i32 * 366 + rd::<i16>(0xae2c90) as i32;
     if day != DAY {
@@ -49,9 +57,13 @@ unsafe fn humans() -> &'static [usize] {
 /// reputation (club +0x80): a club shop at 6,000 and up, an away shirt and scarves at 3,000.
 #[allow(static_mut_refs)]
 pub unsafe fn kit(club: usize) -> (u8, u8) {
+    // (what a club bought leads, whoever manages it)
+    let seed = finreport::seed_of(club);
+    if let Some(m) = seed.and_then(|seed| diary::MERCH.iter().find(|m| m.0 == seed)) {
+        return (m.1, m.2);
+    }
     if humans().contains(&club) {
-        let Some(seed) = finreport::seed_of(club) else { return (0, 0) };
-        return diary::MERCH.iter().find(|m| m.0 == seed).map_or((0, 0), |m| (m.1, m.2));
+        return (0, 0);
     }
     match rd::<i16>(club + 0x80) as i32 {
         8500.. => (3, 0b1111),

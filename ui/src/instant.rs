@@ -20,13 +20,15 @@ const STEP: usize = 0x6b98c0; // CM3_MATCH_ENGINE::run_match_steps(this, count) 
 const NEXT_LINE: usize = 0x6d78b0; // the commentary display's next queued line (this, 0), thiscall
 const SET_SCREEN_PARAM: usize = 0x7ff270;
 const REBUILD: usize = 0xb6b7b0;
+const STAND_IN: usize = 0x600e90; // human_manager_get_stand_in_manager(club) -> Staff*, cdecl
+const STAFF_COUNT: usize = 0xae2364;
 const CHANNEL_NOW: usize = 0xb77c7a;
 
 /// The side bar's Commentary Speed button seen this frame, its rect and font (the speed list
 /// itself is a popup, drawn only while open: the user's shot 2026-12-07; Bosman Edition puts its
 /// button under the side bar's Commentary Speed too).
 static mut SEEN: Option<(i32, i32, i32, i32, u32)> = None;
-static mut BUTTON: Option<(i32, i32, i32, i32, u32)> = None;
+pub(crate) static mut BUTTON: Option<(i32, i32, i32, i32, u32)> = None;
 static mut HOVER: bool = false;
 /// The engine to play through at its next step.
 static mut ARMED: usize = 0;
@@ -84,9 +86,26 @@ pub unsafe fn flip(full_frame: bool) {
             (x1, top, x2, top + (y2 - y1), font)
         });
     }
-    let Some((x1, y1, x2, y2, font)) = BUTTON else { return };
+    let Some((x1, y1, x2, y2, font)) = BUTTON else {
+        (ASK, ASKING) = (None, false);
+        return;
+    };
     #[allow(static_mut_refs)]
     pixels((x1, y1, x2, y2), Some(&BOX));
+    if let Some((q, yes, no)) = ask_rects((x1, y1, x2, y2), font) {
+        // (are you sure, the user's wish 2026-12-16: a box beside the button, Yes / No)
+        ASK = Some((yes, no));
+        rounded(q.0, q.1, q.2, q.3, [0x1c, 0x21, 0x28], 6);
+        let white = [0xf4, 0xf6, 0xf8];
+        let f = SIDEBAR_ITEM_FONT.unwrap_or(font);
+        text_at((q.0 + q.2) / 2, q.1 + 4, yes.1 - 4, f, white, b"Play the match instantly?", 1);
+        let (mx, my) = (*(MOUSE_X as *const i32), *(MOUSE_Y as *const i32));
+        for (r, label) in [(yes, b"Yes".as_slice()), (no, b"No".as_slice())] {
+            let over = (r.0..=r.2).contains(&mx) && (r.1..=r.3).contains(&my);
+            rounded(r.0, r.1, r.2, r.3, if over { [0x4a, 0x3e, 0x1c] } else { [0x2f, 0x36, 0x40] }, 5);
+            text_at((r.0 + r.2) / 2, r.1, r.3, f, if over { [0xf2, 0xc2, 0x3c] } else { white }, label, 1);
+        }
+    }
     // (the icon and label gone: the face inside the edges)
     let inset = ((y2 - y1) / 12).clamp(3, 6);
     fill(x1 + inset, y1 + inset, x2 - inset + 1, y2 - inset + 1, FACE);
@@ -99,12 +118,31 @@ pub unsafe fn flip(full_frame: bool) {
     text_at((x1 + x2) / 2, y1, mid + 2, f, white, b"Instant", 1);
     text_at((x1 + x2) / 2, mid - 2, y2, f, white, b"Result", 1);
 }
+/// The question is up: its Yes and No buttons.
+static mut ASK: Option<(Rect, Rect)> = None;
+static mut ASKING: bool = false;
+
+/// The question's box right of the button, and its Yes / No (when it is asked).
+unsafe fn ask_rects((x1, y1, x2, y2): Rect, font: u32) -> Option<(Rect, Rect, Rect)> {
+    if !ASKING {
+        return None;
+    }
+    let f = SIDEBAR_ITEM_FONT.unwrap_or(font);
+    let w = (text_width(f, b"Play the match instantly?") + 32).max(2 * (x2 - x1));
+    let h = y2 - y1;
+    let q = (x2 + 8, y1, x2 + 8 + w, y1 + h + h / 2);
+    let bh = (h / 2 - 6).max(18);
+    let bw = (w - 36) / 2;
+    let yes = (q.0 + 12, q.3 - 8 - bh, q.0 + 12 + bw, q.3 - 8);
+    let no = (yes.2 + 12, yes.1, yes.2 + 12 + bw, yes.3);
+    Some((q, yes, no))
+}
 static mut FACE: [u8; 3] = [0; 3];
 static mut BOX: Vec<u16> = Vec::new();
 
 /// The back buffer's 16-bit pixels of a rect (inclusive): read (`put` None) or written from
 /// `put` (as read from a rect of the same size).
-unsafe fn pixels((x1, y1, x2, y2): (i32, i32, i32, i32), put: Option<&[u16]>) -> Vec<u16> {
+pub(crate) unsafe fn pixels((x1, y1, x2, y2): (i32, i32, i32, i32), put: Option<&[u16]>) -> Vec<u16> {
     let mut out = Vec::new();
     let surface = *(BACK_BUFFER as *const *mut usize);
     if surface.is_null() {
@@ -142,15 +180,33 @@ unsafe fn pixels((x1, y1, x2, y2): (i32, i32, i32, i32), put: Option<&[u16]>) ->
 /// The mouse: a click on the button plays the match.
 pub unsafe fn input(mx: i32, my: i32, released: bool) -> Option<bool> {
     let (x1, y1, x2, y2, _) = BUTTON?;
-    let over = (x1..=x2).contains(&mx) && (y1..=y2).contains(&my);
-    let changed = std::mem::replace(&mut HOVER, over) != over;
-    if !over {
-        return changed.then_some(true);
+    let inside = |r: Rect| (r.0..=r.2).contains(&mx) && (r.1..=r.3).contains(&my);
+    // the question up: Yes plays, No (or a click anywhere else) closes it
+    if let Some((yes, no)) = ASK.filter(|_| ASKING) {
+        if !released {
+            return (inside(yes) || inside(no)).then_some(true);
+        }
+        *(LEFT_CLICK as *mut u32) = 0;
+        ASKING = false;
+        ASK = None;
+        if !inside(yes) {
+            // (the screen drawn again without the box)
+            *(REBUILD as *mut u32) = 1;
+            return Some(true);
+        }
+    } else {
+        let over = (x1..=x2).contains(&mx) && (y1..=y2).contains(&my);
+        let changed = std::mem::replace(&mut HOVER, over) != over;
+        if !over {
+            return changed.then_some(true);
+        }
+        if !released {
+            return Some(changed);
+        }
+        *(LEFT_CLICK as *mut u32) = 0;
+        ASKING = true;
+        return Some(true);
     }
-    if !released {
-        return Some(changed);
-    }
-    *(LEFT_CLICK as *mut u32) = 0;
     let Some((rec, engine)) = ready() else { return Some(true) };
     // the game's Play (0x71a240 at 0x71acb9): running, this viewer no longer holds it
     ARMED = engine;
@@ -176,10 +232,23 @@ extern "thiscall" fn step(engine: usize, count: i32) -> u32 {
             return run(count);
         }
         ARMED = 0;
+        // (MATCH_MAN home engine+0x9032, away +0x9102: +0x1b the manager, +0x1f his non-player
+        // data, +0x2f the club. A null manager made 0x6ddab0 read a null staff: the user's
+        // "Database.cpp 19049" 2026-12-16. So the club's stand-in, as MATCH_MAN::init gives one.)
         let sides = [engine + 0x904d, engine + 0x911d];
-        let managers = sides.map(|s| rd::<usize>(s));
+        let managers = sides.map(|s| (rd::<usize>(s), rd::<usize>(s + 4)));
+        let stand_in = game::<extern "C" fn(usize) -> usize>(STAND_IN);
+        let count = rd::<i32>(STAFF_COUNT);
+        // (a human manager as 0x6c54a0 tells one: id among the last 16, +0x5f set)
+        let human = |m: usize| mapped(m, 0x60) && (count - 16..count).contains(&rd::<i32>(m)) && rd::<u8>(m + 0x5f) != 0;
         for s in sides {
-            *(s as *mut usize) = 0;
+            let club = rd::<usize>(s + 0x14);
+            let staff = if human(rd::<usize>(s)) && mapped(club, 0xd7) { stand_in(club) } else { 0 };
+            // ponytail: no stand-in, the human keeps the side (no computer subs, no error box)
+            if mapped(staff, 0x6d) {
+                *(s as *mut usize) = staff;
+                *((s + 4) as *mut usize) = rd::<usize>(staff + 0x69);
+            }
         }
         let mut state = 0;
         // ponytail: a cap so a state the engine never reports cannot hang the game
@@ -189,8 +258,9 @@ extern "thiscall" fn step(engine: usize, count: i32) -> u32 {
                 break;
             }
         }
-        for (s, m) in sides.iter().zip(managers) {
+        for (s, (m, data)) in sides.iter().zip(managers) {
             *(*s as *mut usize) = m;
+            *((*s + 4) as *mut usize) = data;
         }
         let display = rd::<usize>(engine + 0x8f7a);
         if mapped(display, 0x2db1) {

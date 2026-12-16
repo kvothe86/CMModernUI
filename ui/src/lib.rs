@@ -65,6 +65,11 @@ mod instant;
 mod training;
 mod searchlist;
 mod nextmatch;
+mod kits;
+mod speed;
+mod sponsor;
+mod tidy;
+// (2D highlights, switch 48, dropped on the user's word 2026-12-16: pitch.rs parked in ui\pitch2d)
 
 /// Whether `len` bytes at `addr` are committed, readable memory of this process.
 fn mapped(addr: usize, len: usize) -> bool {
@@ -726,6 +731,9 @@ unsafe fn shirt(x1: i32, y1: i32, x2: i32, y2: i32) {
 }
 
 unsafe fn shirt_kit(x1: i32, y1: i32, x2: i32, y2: i32, keeper: bool) {
+    if let Some(k) = kits::worn(SQUAD_CLUB) {
+        return kits::draw_marker(&k, keeper, x1, y1, x2, y2);
+    }
     let h = (y2 - y1) * 11 / 10;
     let w = h * 11 / 10;
     let (left, top) = ((x1 + x2 - w) / 2, (y1 + y2 - h) / 2);
@@ -2055,9 +2063,18 @@ fn text_box_hooked(x1: i32, y1: i32, x2: i32, y2: i32, flags: u32, mut font: u32
             // (by the box's middle: a wide player's name box at the touchline reaches past the grass)
             // (not a dropdown's rows, five spaces in, over the pitch)
             if p.2 > p.0 && (p.0..=p.2).contains(&((x1 + x2) / 2)) && y1 >= p.1 && y2 <= p.3 && !t.is_empty() && y2 - y1 < 80 && !s.starts_with(b"     ") {
-                if t.iter().all(|c| c.is_ascii_digit()) {
+                // (a player without a squad number has his position on the shirt, "FC": as a
+                // number, not in a name's dark pill, user 2026-12-15)
+                let position = t.len() <= 3 && t.iter().all(|c| c.is_ascii_uppercase()) && pitch_member(t).is_none();
+                if position || t.iter().all(|c| c.is_ascii_digit()) {
                     // (in the club's text colour on its shirt; the keeper's white)
-                    colour = if keeper_at(y1, y2) { rgb(WHITE) as u32 } else { KIT_TEXT.unwrap_or(rgb([0x10, 0x12, 0x14]) as u32) };
+                    colour = if keeper_at(y1, y2) {
+                        rgb(WHITE) as u32
+                    } else if let Some(k) = kits::worn(SQUAD_CLUB) {
+                        rgb(kits::number_colour(&k)) as u32
+                    } else {
+                        KIT_TEXT.unwrap_or(rgb([0x10, 0x12, 0x14]) as u32)
+                    };
                 } else {
                     let width = game::<extern "C" fn(u32, *const i8) -> i32>(TEXT_WIDTH)(font, text);
                     let (cx, h) = ((x1 + x2) / 2, y2 - y1);
@@ -3398,12 +3415,17 @@ fn set_setting(key: &str, value: &str) {
     let text = std::fs::read_to_string(INI).unwrap_or_default();
     let mut lines: Vec<String> = text.lines().filter(|l| l.split_once('=').map_or(true, |(k, _)| k.trim() != key)).map(String::from).collect();
     lines.push(format!("{key}={value}"));
-    let _ = std::fs::write(INI, lines.join("\r\n") + "\r\n");
+    // (whole or not at all: a crash while writing emptied cmui.ini, every switch and key gone,
+    // review 2026-12-16)
+    let tmp = format!("{INI}.tmp");
+    if std::fs::write(&tmp, lines.join("\r\n") + "\r\n").is_ok() {
+        let _ = std::fs::rename(&tmp, INI);
+    }
 }
 
 /// Every feature has its own switch in cmui.ini (`name=0` turns it off; missing names are
 /// written as on), so each can become a separate misc patch.
-const FEATURES: [&str; 46] = [
+const FEATURES: [&str; 48] = [
     "theme", "tabs", "attribute_bars", "crests", "profile", "stats_table", "news", "club_header",
     "squad_list", "tactics_pitch", "match_screen", "compare_screen", "menu_fixes", "status_bars",
     "search_ability", "scout_stars", "assistant_pick", "team_report", "honours", "export_button",
@@ -3411,7 +3433,7 @@ const FEATURES: [&str; 46] = [
     "squad_table", "table_icons", "background_show", "modern_buttons", "challenge", "career_goals",
     "coach", "weather_icons", "form_timeline", "match_card", "season_review", "national_pool",
     "saved_lineups", "flat_buttons", "pl_report", "stadium", "music", "fans", "next_five",
-    "milestones", "instant_result",
+    "milestones", "instant_result", "kits", "faster_days",
 ];
 /// Every feature in every list that names the switches (user, 2026-11-07: a solid safeguard
 /// against folders and tools that differ): make_exe.py's count, make_patches.py, install.py,
@@ -3445,6 +3467,8 @@ pub const FANS: usize = 42; // the supporters' mood: a gauge on the club header,
 pub const NEXT_FIVE: usize = 43; // retired 2026-12-06 (user): the header's next-five chips are gone; byte kept for the patcher layout
 pub const MILESTONES: usize = 44; // birthdays and club milestones of the human clubs' players as news items (`milestones.rs`)
 const INSTANT_RESULT: usize = 45; // an Instant result button under Commentary Speed before kick-off, single player (`instant.rs`)
+const KITS: usize = 46; // the Kit Designer, kits on the tactics pitch with kit clash (`kits.rs`)
+const FASTER_DAYS: usize = 47; // faster days: a prefetch in the shortlist search's candidate loop (`speed.rs`)
 const SEARCH_ABILITY: usize = 14;
 const SCOUT_STARS: usize = 15;
 const ASSISTANT_PICK: usize = 16;
@@ -3589,7 +3613,9 @@ extern "thiscall" fn poll_input(display: usize) -> i16 {
         OWN_DISPLAY = display;
         // (the month-end balances for the P&L report's chart and the players' attributes for the
         // profile's Growth: the host's or a single player's)
-        if !remote::CLIENT && (on(PL_REPORT) || on(PROFILE)) {
+        // (always on the host: stadium works, sponsors, Cheesecorner, staff reports, fans and
+        // milestones hang off it too; with P&L and Profile off they all stopped, review 2026-12-16)
+        if !remote::CLIENT {
             diary::tick();
         }
         static GUARDED: std::sync::Once = std::sync::Once::new();
@@ -3610,6 +3636,16 @@ extern "thiscall" fn poll_input(display: usize) -> i16 {
         let released = std::mem::replace(&mut WAS_HELD, held) && !held;
         let (mx, my) = (*(MOUSE_X as *const i32), *(MOUSE_Y as *const i32));
         let over = |r: (i32, i32, i32, i32)| (r.0..=r.2).contains(&mx) && (r.1..=r.3).contains(&my);
+        // the Kit Designer (over everything while it is open)
+        if on(KITS) {
+            if let Some(redraw) = kits::input(mx, my, released) {
+                if redraw {
+                    game::<extern "thiscall" fn(usize, i16, i16, i16, i16) -> i32>(DRAW_SCREEN)(display, -1, -1, -1, -1);
+                }
+                script();
+                return -1;
+            }
+        }
         // the national pool (over everything while it is open)
         if on(NATIONAL_POOL) {
             if let Some(redraw) = natpool::input(mx, my, released) {
@@ -3822,6 +3858,20 @@ extern "thiscall" fn poll_input(display: usize) -> i16 {
                 SCRIPT.push_back(format!("{bx} {by}")); // the league position button does the rest
             }
         }
+        // the club header's Stadium chip: the club's ground
+        if let Some((rect, club)) = STADIUM_CHIP.filter(|_| on(STADIUM) && !stadium::page_open()) {
+            let lit = over(rect);
+            if std::mem::replace(&mut STADIUM_CHIP_HOVER, lit) != lit {
+                REDRAW = true;
+            }
+            if released && lit {
+                *(LEFT_CLICK as *mut u32) = 0;
+                finreport::open_stadium(club);
+                // (drawn now: REDRAW waited for the next mouse move, seconds, user 2026-12-15)
+                game::<extern "thiscall" fn(usize, i16, i16, i16, i16) -> i32>(DRAW_SCREEN)(display, -1, -1, -1, -1);
+                return -1;
+            }
+        }
         // (a network client: the host's answers came, drawn with them)
         REDRAW |= remote::CLIENT && (std::mem::take(&mut remote::ARRIVED) | remote::hold_over() | remote::silence_changed() | assistant::note_due());
         // (a click while a dropdown counts as open: one full frame, which draws an open menu
@@ -3852,6 +3902,7 @@ extern "thiscall" fn poll_input(display: usize) -> i16 {
         // Challenge, and the gold Game Options drawn lower could not be clicked; the Evening
         // Results screen of a day, user 2026-11-21, widget 254 at (6,567) read live)
         options_flip(false, true);
+        tidy::poll();
         script();
         // the story is laid out by cmui (news::story): over one of its links or chips the game
         // sees the pointer on its own box for it, elsewhere over the story on none (and back
@@ -5018,6 +5069,9 @@ fn flip_hooked(left: i32, top: i32, right: i32, bottom: i32) {
         if on(NATIONAL_POOL) {
             natpool::draw();
         }
+        if on(KITS) {
+            kits::draw_page();
+        }
         options_flip(full_frame, false);
         if on(CHALLENGE) {
             challenge::flip(full_frame);
@@ -5580,6 +5634,9 @@ static mut HEADER_CLUB: Option<(usize, (i32, i32, i32, i32), u32)> = None;
 static mut HEADER_PLAIN: bool = true;
 static mut LEAGUE_POS: Option<(Vec<u8>, (i32, i32, i32, i32), u32)> = None;
 static mut LEAGUE_LINK: Option<((i32, i32, i32, i32), (i32, i32))> = None;
+/// The club header's Stadium chip this frame and its club; the mouse over it.
+static mut STADIUM_CHIP: Option<((i32, i32, i32, i32), usize)> = None;
+static mut STADIUM_CHIP_HOVER: bool = false;
 /// The left edge of the dropdowns in the title bar's right half this frame (Print, Action).
 static mut TITLE_RIGHT: i32 = i32::MAX;
 
@@ -5588,6 +5645,7 @@ static mut TITLE_RIGHT: i32 = i32::MAX;
 #[allow(static_mut_refs)]
 unsafe fn league_line() {
     LEAGUE_LINK = None;
+    STADIUM_CHIP = None;
     let right = std::mem::replace(&mut TITLE_RIGHT, i32::MAX);
     let (Some((club, (x1, y1, x2, y2), colour)), pos) = (HEADER_CLUB.take(), LEAGUE_POS.take()) else { return };
     // (a History, Tactics or Training title: no position button there, what looks like one is a
@@ -5644,6 +5702,8 @@ unsafe fn league_line() {
         if on(FANS) {
             fans::gauge(club, x1, (x1 + x2) / 2, py1, py2);
         }
+        // (the STADIUM chip right of centre was taken out on the user's word, 2026-12-16: the
+        // ground opens from General Info, and the own club's from Finances; STADIUM_CHIP stays None)
     }
     if let Some((_, (bx1, by1, bx2, by2), _)) = pos {
         LEAGUE_LINK = Some(((left, top, left + width, top + h), ((bx1 + bx2) / 2, (by1 + by2) / 2)));
@@ -7008,7 +7068,9 @@ static mut SEARCH_SEEN: bool = false;
 /// The Other view's header columns this screen (label, x1, x2) and the row's staff (y, Staff*).
 static mut SEARCH_COLS: Vec<(&'static [u8], i32, i32)> = Vec::new();
 static mut SEARCH_ROW: (i32, usize) = (i32::MIN, 0);
+// (with the staff table it was built from: another save loaded is a new table, review 2026-12-16)
 static mut NAMES: Option<std::collections::HashMap<Vec<u8>, usize>> = None;
+static mut NAMES_OF: (usize, i32) = (0, 0);
 
 /// The current search tab's view bits (from the session, screen parameter 0).
 unsafe fn search_view_bits() -> Option<*mut u32> {
@@ -7209,8 +7271,12 @@ unsafe fn staff_by_row_name(t: &[u8]) -> Option<usize> {
     if remote::CLIENT {
         return if t.trim_ascii().is_empty() { None } else { ask_host(&[b"G", t.trim_ascii()].concat()).and_then(|v| word(&v)) };
     }
+    let table = (*(STAFF_TABLE as *const usize), *(STAFF_COUNT as *const i32));
+    if NAMES_OF != table {
+        (NAMES, NAMES_OF) = (None, table);
+    }
     let names = NAMES.get_or_insert_with(|| {
-        let (base, count) = (*(STAFF_TABLE as *const usize), *(STAFF_COUNT as *const i32));
+        let (base, count) = table;
         let mut map = std::collections::HashMap::new();
         let mut shared = 0u32;
         if count > 0 && readable(base, count as usize * 0x6e) {
@@ -8724,6 +8790,8 @@ extern "system" fn DllMain(module: usize, reason: u32, _reserved: usize) -> i32 
         });
         // (a thread: no message box under the loader lock, and the game starts on behind it)
         std::thread::spawn(|| unsafe { warn_not_portable() });
+        // the files of games whose saves are gone into cmui_archive (`tidy`)
+        std::thread::spawn(tidy::sweep);
         unsafe {
             load_features();
             client_rects_as_sent();
@@ -8748,6 +8816,9 @@ extern "system" fn DllMain(module: usize, reason: u32, _reserved: usize) -> i32 
             comp::live_table_paced();
             if on(INSTANT_RESULT) {
                 instant::install();
+            }
+            if on(FASTER_DAYS) {
+                speed::install();
             }
             if on(BIGGER_TEXT) {
                 patch_call(ADD_ITEM, 528, WIDGET_INIT, widget_init as usize);
