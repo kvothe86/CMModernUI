@@ -448,9 +448,15 @@ pub unsafe fn flip() {
     }
     // (opened on the first flip the game waits for the user again: never over the screen of days
     // going by, where no click reaches it and Back cannot close it, user 2026-11-16)
+    // (not on holiday: the card stayed over the days going by, user 2026-12-17; the menu's
+    // Season review still shows it)
     if DUE && crate::polling() {
         DUE = false;
-        OPEN = true;
+        if crate::no_screen() {
+            log("season card: on holiday, not shown");
+        } else {
+            OPEN = true;
+        }
     }
     // (logged: a test's click on the bottom right closes it unseen, night 8)
     static mut LOGGED: bool = false;

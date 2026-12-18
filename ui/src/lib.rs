@@ -7498,6 +7498,12 @@ extern "C" fn squad_sort(base: usize, count: usize, size: usize, compare: usize)
 }
 static mut SQUAD_COLS: Vec<(&'static [u8], i32, i32)> = Vec::new();
 
+/// The serving channel has no current screen: days go by on holiday.
+pub(crate) unsafe fn no_screen() -> bool {
+    let channel = rd::<i16>(SCREEN_MANAGER + 0x382a) as usize;
+    channel > 16 || rd::<usize>(SCREEN_MANAGER + channel * 0x300 + 0x7e2) == 0
+}
+
 /// A parameter of the current screen (a network client's on the host: 0 until known).
 unsafe fn screen_param(k: i32) -> usize {
     if remote::CLIENT {
