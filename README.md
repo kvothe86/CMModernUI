@@ -1,4 +1,7 @@
-# CM Modern UI
+# CM Modern UI: Windows archive
+
+> **This is the old version, for the original `cm0102.exe`. It gets no more updates.** The new one, built into the Rust
+> edition of the game, is on the branch [`main`](https://github.com/kvothe86/CMModernUI/tree/main).
 
 Two separate add-ons for Championship Manager 01/02 (version 3.9.68), with their source code.
 Neither needs the other, and they work together. The game itself is not included: you need your
