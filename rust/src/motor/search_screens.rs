@@ -167,7 +167,14 @@ pub(crate) unsafe extern "C" fn search_screens_build_player_search_screen() {
     core::ptr::copy_nonoverlapping((cur + finder_list::FILTERS) as *const u8, b.filters.as_mut_ptr(), finder_list::FILTERS_SIZE);
     write_usize(FINDER_VIEW_MANAGER, mgr);
     let sort = read_u32(read_usize(FINDER_VIEW_FLAGS) + 4);
-    let comparer = finder_sort_comparer(sort, read_u32(b.filters.as_ptr() as usize + 4), read_u8(cur + finder_list::TYPE));
+    let mut comparer = finder_sort_comparer(sort, read_u32(b.filters.as_ptr() as usize + 4), read_u8(cur + finder_list::TYPE));
+    if on(Opt::ScoutStars) {
+        scout_stars(s);
+        if sort == 1 {
+            comparer = compare_results_by_scout as usize;
+        }
+    }
+    comparer = ability_view::comparer(sort).unwrap_or(comparer);
     let results: unsafe extern "thiscall" fn(usize, *mut usize, *mut u32, usize) -> u32 = core::mem::transmute(FINDER_SESSION_GET_CURRENT_RESULTS);
     b.l14 = results(s, &mut b.results, &mut b.shown, comparer) as usize;
     exe::background_set_random_picture();
@@ -1801,7 +1808,7 @@ pub(crate) unsafe fn finder_build_view_menu(b: &mut FinderBuild) {
     }
     finder_view_option(0xa7e6c8, 0x10, menu); // "  Player Notes"
     if finder_type(s) != 3 {
-        finder_view_option(0xa7e6c0, 0x20, menu); // "  Other"
+        ability_view::menu(menu); // "  Other", "  Ability"
     }
     if read_u32(read_usize(FINDER_VIEW_FLAGS)) & 8 == 0 {
         return;
@@ -1845,7 +1852,7 @@ pub(crate) unsafe fn finder_build_filters_bar(b: &mut FinderBuild) -> u32 {
     if read_u16(b.results) == 0 {
         return bar;
     }
-    let h = exe::font_get_height(2);
+    let h = exe::font_get_height(finder_font(2) as i32);
     b.rows = ((b.bottom - b.top - 0x79) / h) as u8;
     let per = b.rows as i32 - 1;
     let count = read_i16(b.results) as i32;
@@ -2437,8 +2444,9 @@ pub(crate) unsafe fn finder_view_command(st: &mut FinderInput, id: u16) -> Optio
         0x12 => {
             let v = st.value() as u32;
             match v {
+                ability_view::BIT if on(Opt::AbilityStars) => write_u32(view, read_u32(view) & 0xffffdf80 | 0x20 | ability_view::BIT),
                 1 | 2 | 4 | 8 | 0x10 | 0x20 | 0x40 | 0x2000 => {
-                    write_u32(view, read_u32(view) & 0xffffdf80);
+                    write_u32(view, read_u32(view) & 0xffffdf80 & !ability_view::BIT);
                     write_u32(read_usize(FINDER_VIEW_FLAGS), read_u32(read_usize(FINDER_VIEW_FLAGS)) | v);
                 }
                 0x80 | 0x100 | 0x200 | 0x400 | 0x800 | 0x1000 => {
@@ -3126,6 +3134,13 @@ pub(crate) unsafe fn finder_build_header(b: &mut FinderBuild, list_area: u32) ->
         finder_header(area, 4, 0xc, 0x20000000);
         lang(JOB_TEXT, 0xa7e1acusize); // "Note"
         finder_header(area, 6, 0xc, 0x20000000);
+    } else if ability_view::shown() {
+        weights = &ability_view::WIDTHS;
+        let area = header(weights);
+        finder_first_header(b, area, false);
+        finder_inf_name_headers(area);
+        ability_view::heads(area);
+        finder_value_header(b, area);
     } else if flags & 0x20 != 0 {
         weights = &columns.other;
         let area = header(weights);
@@ -3148,6 +3163,15 @@ pub(crate) unsafe fn finder_build_header(b: &mut FinderBuild, list_area: u32) ->
         finder_value_header(b, area);
     } else {
         return list_area;
+    }
+    // the stripes: an area of their own under the rows (areas are drawn in the order they are made)
+    if search_styled() {
+        let rows = (b.rows as u32).wrapping_sub(1) & 0xff;
+        let stripes = finder_area([0x6e, (rh + top + 8) as u32, 0x30c, (b.bottom - 8) as u32, 1, 0, rows, 0, 1, 0, u32::MAX]);
+        for k in 0..rows {
+            let text = if k % 2 == 1 { c"tz:1" } else { c"tz:0" };
+            tel26_area_text([stripes, 0, k, PICTURE, 0, 0xc, 1, 0, text.as_ptr() as u32]);
+        }
     }
     finder_area([0x6e, (rh + top + 8) as u32, 0x30c, (b.bottom - 8) as u32, weights.len() as u32, weights.as_ptr() as u32,
         (b.rows as u32).wrapping_sub(1) & 0xff, 0, 1, 0, u32::MAX])
@@ -3210,7 +3234,12 @@ pub(crate) unsafe fn finder_row_first(b: &FinderBuild, r: &mut FinderRow) {
                 1 => (0x989ad8, grey),
                 _ => (0, grey),
             };
-            finder_cell(r, 0, [0x30, dark, 0xc, 1], colour, text);
+            if search_styled() && (1..=5).contains(&rating) {
+                let stars = std::ffi::CString::new(format!("rec:{rating}")).unwrap_or_default();
+                finder_cell(r, 0, [PICTURE, 0, 0xc, 1], 0, stars.as_ptr() as usize);
+            } else {
+                finder_cell(r, 0, [0x30, dark, 0xc, 1], colour, text);
+            }
         }
         _ => {
             finder_cell(r, 0, [0x30, dark, 0xc, 1], grey, 0xad9c64);
@@ -3331,6 +3360,9 @@ pub(crate) unsafe fn finder_row_name(b: &FinderBuild, r: &mut FinderRow) {
             r.b_team = exe::club_get_linked_b_team(cc, core::ptr::null_mut(), 1);
         }
     }
+    if on(Opt::ScoutStars) && r.entry != 0 {
+        scout_score_cell(r.area, r.row as u32, Some(read_i32(r.entry + search_result::STAFF_ID)));
+    }
     exe::database_format_staff_name(p, JOB_TEXT, 0x7d0, 3);
     let style = [1, 0, 1, 2];
     if search_edit_session_get_list_type(s, u32::MAX) != 1 && exe::searcheditsession_is_player_on_short_list(s, p) != 0 {
@@ -3391,7 +3423,7 @@ pub(crate) unsafe fn finder_row_view(b: &FinderBuild, r: &mut FinderRow) {
             }
         } else {
             lang(JOB_TEXT, if search_edit_session_get_list_type(s, u32::MAX) == 3 { 0xa7e078usize } else { 0xa7e06c }); // "  No Club/Nation" / "  No Club"
-            finder_cell(r, 3, left, job_colour(JOB_COLOUR_BDE8), JOB_TEXT);
+            finder_cell(r, 3, left, finder_no_club_ink(), JOB_TEXT);
             nation_from_club = false;
         }
         if !based_done {
@@ -3419,7 +3451,8 @@ pub(crate) unsafe fn finder_row_view(b: &FinderBuild, r: &mut FinderRow) {
             database_format_player_positions(read_usize(p + staff::PLAYER), bp, 0xc8, 1);
             format(JOB_TEXT, 0x987ff0usize, bp); // "  %s"
         }
-        finder_cell(r, 5, left, job_colour(JOB_COLOUR_BDD4), JOB_TEXT);
+        let positions = search_styled() && search_edit_session_get_list_type(s, u32::MAX) != 3;
+        finder_cell(r, 5, left, if positions { text_word([0x8f, 0xb3, 0xd9]) } else { job_colour(JOB_COLOUR_BDD4) }, JOB_TEXT);
     } else if flags & 0x40 != 0 {
         // Contract: the club, the wage (the short form when the long one has more than 8 characters), the expiry and the
         // release clauses (red when they bind, a link when there are any)
@@ -3429,7 +3462,7 @@ pub(crate) unsafe fn finder_row_view(b: &FinderBuild, r: &mut FinderRow) {
             finder_cell_button(r, 3, left, job_colour(JOB_COLOUR_BDE8), JOB_TEXT, 0x7d5, club);
         } else {
             lang(JOB_TEXT, 0xa7e06cusize); // "  No Club"
-            finder_cell(r, 3, left, job_colour(JOB_COLOUR_BDE8), JOB_TEXT);
+            finder_cell(r, 3, left, finder_no_club_ink(), JOB_TEXT);
         }
         let c = finder_contract(p, false);
         let wage: unsafe extern "thiscall" fn(usize, usize, u32, u32) = core::mem::transmute(FINDER_CONTRACT_WAGE);
@@ -3570,6 +3603,8 @@ pub(crate) unsafe fn finder_row_view(b: &FinderBuild, r: &mut FinderRow) {
             format(JOB_TEXT, 0x98ba0cusize); // "-"
             finder_cell_button(r, 6, centre, job_colour(JOB_COLOUR_BDE8), JOB_TEXT, 0x21, p);
         }
+    } else if ability_view::shown() {
+        ability_view::cells(r);
     } else if flags & 0x20 != 0 {
         // Other: nationality (a link to the national team), age, caps, international goals, form, morale and condition
         let n = read_usize(p + staff::NATION);
@@ -3651,8 +3686,9 @@ pub(crate) unsafe fn finder_open_club_pick(st: &FinderInput) -> i32 {
     } else if !own.is_null() && own.league_selected() != 0 {
         n = own.addr();
     } else {
-        for k in 0..0x23i16 {
-            let e = Nation(read_usize((G_LEAGUE_TABLE as isize + k as isize * 0x48) as usize));
+        for k in 0..0x23 as i16 {
+            let row = 0xb63d60usize.wrapping_add(((k as isize) * 72) as usize);
+            let e = Nation(read_usize(row));
             if !e.is_null() && e.league_selected() != 0 {
                 n = e.addr();
                 break;
@@ -3786,8 +3822,8 @@ pub(crate) unsafe fn filters_screen_nationality_row(b: &FiltersBuild, row: u32) 
     let order: unsafe extern "C" fn(u32) -> usize = core::mem::transmute(FILTERS_FN_KEY_NATION_SORTED_ORDER);
     let list = order(0);
     let mut buf = [0u8; 0xc8];
-    for k in 0..FILTERS_KEY_NATION_COUNT {
-        let n = read_usize((G_LEAGUE_TABLE as isize + read_i8(list + k) as isize * FILTERS_KEY_NATION_SIZE as isize) as usize);
+    for k in 0..0x23 {
+        let n = read_usize((0xb63d60 as isize + read_i8(list + k) as isize * FILTERS_KEY_NATION_SIZE as isize) as usize);
         if n == 0 || read_i8(n + FILTERS_NATION_LEVEL) <= 8 {
             continue;
         }
@@ -3903,8 +3939,8 @@ pub(crate) unsafe fn filters_screen_based_row(b: &FiltersBuild, row: u32) {
     let menu = filters_menu_button(area, 6, row);
     let order: unsafe extern "C" fn(u32) -> usize = core::mem::transmute(FILTERS_FN_KEY_NATION_SORTED_ORDER);
     let list = order(0);
-    for k in 0..FILTERS_KEY_NATION_COUNT {
-        let n = Nation(read_usize((G_LEAGUE_TABLE as isize + read_i8(list + k) as isize * FILTERS_KEY_NATION_SIZE as isize) as usize));
+    for k in 0..0x23 {
+        let n = Nation(read_usize((0xb63d60 as isize + read_i8(list + k) as isize * FILTERS_KEY_NATION_SIZE as isize) as usize));
         if n.is_null() || read_i8(n.addr() + FILTERS_NATION_LEVEL) <= 8 {
             continue;
         }
@@ -4060,6 +4096,9 @@ pub(crate) unsafe fn finder_inf_name_headers(area: u32) {
     finder_header(area, 1, 0xc, 2);
     lang(JOB_TEXT, 0x98ea5cusize); // "   Name"
     finder_header(area, 2, 1, 4);
+    if on(Opt::ScoutStars) {
+        scout_score_cell(area, 0, None);
+    }
 }
 
 /// The last column: "Rep." for staff (0x200), "Value" for players (0x100).
@@ -4141,12 +4180,57 @@ pub(crate) unsafe fn finder_attribute_headers(b: &mut FinderBuild, area: u32) {
 
 /// A text cell of the list (`ScreenManager::add_area_text`): column, the four style fields, the colour and the text.
 pub(crate) unsafe fn finder_cell(r: &FinderRow, col: u32, a: [u32; 4], colour: u32, text: usize) -> u32 {
-    tel26_area_text([r.area, col, r.row as u32, a[0], a[1], a[2], a[3], colour, text as u32])
+    tel26_area_text([r.area, col, r.row as u32, a[0], a[1], a[2], finder_font(a[3]), colour, text as u32])
+}
+
+/// The result rows in the Modern UI: striped, bigger text, light blue positions, a grey "No Club", gold "Rec" stars and
+/// the scout's score on a coloured pill.
+pub(crate) unsafe fn search_styled() -> bool {
+    on(Opt::ModernLook) && display_coords_scaled()
+}
+
+/// The colour of "No Club": grey when styled.
+pub(crate) unsafe fn finder_no_club_ink() -> u32 {
+    if search_styled() { text_word([0x7c, 0x88, 0x96]) } else { job_colour(JOB_COLOUR_BDE8) }
+}
+
+/// A row's font: the normal one is one bigger when styled (with `BiggerText` every item grows already).
+pub(crate) unsafe fn finder_font(font: u32) -> u32 {
+    if font == 2 && search_styled() && !on(Opt::BiggerText) { 3 } else { font }
+}
+
+/// The drawings of the result rows: "rec:N" the stars of the "Rec" column, "spill:67%" the scout's score on a pill at
+/// the right of the name's cell; false for another text.
+pub(crate) unsafe fn search_drawing(text: &[u8], [x1, y1, x2, y2]: [i32; 4]) -> bool {
+    if let Some(n) = text.strip_prefix(b"rec:") {
+        // (the stars' size follows the rect's height: kept to what the column's width holds)
+        let size = ((x2 - x1 - 18) / 5).min(y2 - y1 - 6).max(6);
+        let (left, top) = ((x1 + x2 - 5 * size - 16) / 2, (y1 + y2 - size - 1) / 2);
+        let halves = 2 * core::str::from_utf8(n).ok().and_then(|n| n.parse::<i32>().ok()).unwrap_or(0);
+        let stars = format!("stars:{halves},1");
+        drawing_of_text(stars.as_bytes(), [left, top, left + 6 * size, top + size + 1]);
+        return true;
+    }
+    let Some(score) = text.strip_prefix(b"spill:") else { return false };
+    let value = core::str::from_utf8(score).ok().and_then(|s| s.trim_end_matches('%').parse::<i32>().ok()).unwrap_or(0);
+    let back = match value {
+        65.. => [0x2e, 0x7d, 0x52],
+        60.. => [0x5a, 0x9a, 0x48],
+        55.. => [0x9a, 0x7a, 0x30],
+        _ => [0x4a, 0x50, 0x58],
+    };
+    let wide = text_width(1, score) + 12;
+    let (left, top, right, bottom) = (x2 - wide - 2, y1 + 2, x2 - 2, y2 - 2);
+    paint_shape([left, top, right, bottom], true, |x, y| {
+        (back, cm0102_base::hd::rim(4.5 - canvas::past_corner(x, y, (left, top, right + 1, bottom + 1), 4.5)))
+    });
+    text_line([left + 6, top, right, bottom], 1, [0xff, 0xff, 0xff], score);
+    true
 }
 
 /// A button cell of the list (`ScreenManager::add_area_button`).
 pub(crate) unsafe fn finder_cell_button(r: &FinderRow, col: u32, a: [u32; 4], colour: u32, text: usize, id: u32, value: usize) -> u32 {
-    tel26_area_button([r.area, col, r.row as u32, a[0], a[1], a[2], a[3], colour, text as u32, id, value as u32])
+    tel26_area_button([r.area, col, r.row as u32, a[0], a[1], a[2], finder_font(a[3]), colour, text as u32, id, value as u32])
 }
 
 /// The contract of a person (`CONTRACT_MANAGER::get_contract`), stored in `G_CONTRACT_LOOKUP_RESULT` when `keep`.
@@ -4763,8 +4847,6 @@ pub(crate) const FILTERS_FN_CASH_SET_FROM_PRESET: usize = 0x43f620;
 
 /// The key nations table (`G_LEAGUE_TABLE`, 0x48 bytes per key nation; +0 the nation): 0x23 entries.
 pub(crate) const FILTERS_KEY_NATION_SIZE: usize = 0x48;
-
-pub(crate) const FILTERS_KEY_NATION_COUNT: usize = 0x23;
 
 /// A nation's byte the menus need above 8 to list it [inference: its database coverage level].
 pub(crate) const FILTERS_NATION_LEVEL: usize = 0x85;

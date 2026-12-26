@@ -1,4 +1,5 @@
 use super::*;
+use std::ffi::CString;
 
 /// The scalar deleting destructor of a linked list: `LLIST::~LLIST`, then operator delete when bit 0 of the flags is
 /// set; returns the list.
@@ -1180,7 +1181,7 @@ pub(crate) unsafe extern "C" fn comp_screens_draw_comp_screen() {
         set_kind(&mut items, n, 4, 0);
         n += 1;
     }
-    if tables != 0 || comp.comp_stats() != 0 {
+    if (tables != 0 || comp.comp_stats() != 0) && !dashboard_button(colour_40, 0) {
         covered!("tel22_1 print popup");
         comp_lang_format()(JOB_TEXT, 0x98e5f4); // "Print"
         let text_colour = if colour_40 as u16 == read_u16(G_GUI_COLOUR_BLACK) { job_colour(JOB_COLOUR_3184) } else { job_colour(G_GUI_COLOUR_BLACK) };
@@ -1327,6 +1328,9 @@ pub(crate) unsafe extern "C" fn comp_screens_draw_league_table_tab(stage: usize,
     use league as l;
     use league_table_row as row;
     let mut weights: [u8; 11] = [4, 2, 0x10, 0, 4, 4, 4, 4, 4, 4, 4];
+    // with option `LeagueForm` two columns more before the numbers: the form and the goal difference
+    let extra = if on(Opt::LeagueForm) { 2 } else { 0 };
+    let mut wide_weights: [u8; 13] = [2, 2, 0xe, 0, 8, 3, 3, 3, 3, 3, 3, 3, 3];
     let fixtures_weights: [u8; 6] = [3, 8, 2, 8, 8, 3];
     let mut text_buf = [0u8; 0x7d0];
     let mut title = [0u8; 0x7d0];
@@ -1395,7 +1399,11 @@ pub(crate) unsafe extern "C" fn comp_screens_draw_league_table_tab(stage: usize,
         }
     }
     league_tab_stage_selector(comp, stage_index, y);
-    y += 0x19;
+    // (`CompPages`: beside a View button the title shares its row, so the table fits whole)
+    let shared = on(Opt::CompPages) && read_i16(stage + l::LEGS) != 0;
+    if !shared {
+        y += 0x19;
+    }
     let label = read_u16(stage + l::STAGE_ID);
     if label != 0 {
         exe::comp_util_get_stage_name(title.as_mut_ptr(), 0x7d0, label as u32, 0);
@@ -1407,8 +1415,9 @@ pub(crate) unsafe extern "C" fn comp_screens_draw_league_table_tab(stage: usize,
     } else {
         copy_c_string(JOB_TEXT, title.as_ptr() as usize);
     }
-    comp_text_item([0x6e, y as u32, 0x30c, (y + 0x23) as u32, 2, 0, 0xc, 3, yellow, JOB_TEXT as u32, 1]);
-    y += 0x28;
+    let (x1, x2, high) = if shared { (0xf0, 0x20c, 0x14) } else { (0x6e, 0x30c, 0x23) };
+    comp_text_item([x1, y as u32, x2, (y + high) as u32, 2, 0, 0xc, if shared { 2 } else { 3 }, yellow, JOB_TEXT as u32, 1]);
+    y += if shared { 0x19 } else { 0x28 };
     let clubs = read_i16(stage + l::CLUB_COUNT);
     let small = clubs <= 8 && read_i16(stage + l::LEGS) > 0
         && read_u32(read_usize(stage + l::COMPETITION)) != read_u32(KEY_CLUB_COMP_AMERICAN_MAJOR_LEAGUE);
@@ -1427,15 +1436,29 @@ pub(crate) unsafe extern "C" fn comp_screens_draw_league_table_tab(stage: usize,
         rows = r;
         area_bottom = y + exe::font_get_height(3) * r as i32 + 0x10;
     } else {
-        rows = ((bottom - y - 0x10) / exe::font_get_height(3)) as u8;
+        let fit = ((bottom - y - 0x10) / exe::font_get_height(3)) as u8;
+        // (`CompPages`: a few rows more than that, when they still hold the font, rather than a scroll bar)
+        let zones = (read_u8(stage + l::PROMOTED_COUNT) != 0 || read_u8(stage + l::LEAGUE_FLAGS) & 1 != 0) as i32
+            + [l::PROMOTION_PLAYOFF_COUNT, l::RELEGATION_PLAYOFF_COUNT, l::RELEGATED_COUNT].iter().filter(|&&f| read_u8(stage + f) != 0).count() as i32;
+        let need = clubs as i32 + 1 + zones;
+        let [_, top_px, _, bottom_px] = super::canvas::on_screen([0, y, 0, bottom]);
+        let whole = on(Opt::CompPages) && need > fit as i32 && need <= 30 && (bottom_px - top_px) / need >= exe::font_get_height(3);
+        rows = if whole { need as u8 } else { fit };
         area_bottom = bottom;
     }
     if read_u8(comp + l::CLUB_SIDES) == 2 {
         weights[3] = weights[3].wrapping_add(4);
         weights[2] = weights[2].wrapping_sub(4);
+        (wide_weights[2], wide_weights[3]) = (0xb, 3);
     }
-    let mut area = tel26_add_area(display, [0x6e, y as u32, 0x30c, area_bottom as u32, 0xb, weights.as_ptr() as u32, rows as u32, 0, 2, 0, u32::MAX]);
-    let heading = |col: u32| tel26_area_text([area, col, 0, 0x30, grey, 0xc, 1, pale, JOB_TEXT as u32]);
+    let columns = if extra != 0 { wide_weights.as_ptr() } else { weights.as_ptr() };
+    let mut area = tel26_add_area(display, [0x6e, y as u32, 0x30c, area_bottom as u32, 0xb + extra, columns as u32, rows as u32, 0, 2, 0, u32::MAX]);
+    let heading = |col: u32| tel26_area_text([area, col + extra, 0, if extra != 0 { 2 } else { 0x30 }, grey, 0xc, 1, pale, JOB_TEXT as u32]);
+    if extra != 0 {
+        for (col, text) in [(4, c"Form"), (5, c"GD")] {
+            tel26_area_text([area, col, 0, 2, 0, 0xc, 1, pale, text.as_ptr() as u32]);
+        }
+    }
     comp_lang_format()(JOB_TEXT, 0x990b3c); // "Pld"
     heading(4);
     comp_lang_format()(JOB_TEXT, 0x990b1c, 0xad9c64usize); // "Won"
@@ -1476,6 +1499,16 @@ pub(crate) unsafe extern "C" fn comp_screens_draw_league_table_tab(stage: usize,
         } else {
             None
         };
+        // green under who goes up, red over who goes down, orange for the play-offs
+        let divider = divider.map(|colour| if !on(Opt::CompPages) {
+            colour
+        } else if colour != yellow {
+            text_word([0xe8, 0x9a, 0x2c])
+        } else if k * 2 < teams {
+            text_word([0x46, 0xc8, 0x6e])
+        } else {
+            text_word([0xe8, 0x4c, 0x4c])
+        });
         if let Some(colour) = divider {
             covered!("tel22_2 league band divider");
             let x2 = if teams as i16 <= rows as i16 { 0x30a } else { 0x30a - 0x16 }; // tel22_2 the divider width
@@ -1486,10 +1519,12 @@ pub(crate) unsafe extern "C" fn comp_screens_draw_league_table_tab(stage: usize,
         let club = Club(read_usize(r + row::CLUB));
         k += 1;
         let ordinal = exe::utils_format_ordinal(k, 3);
+        let plain = CString::new(k.to_string()).unwrap_or_default();
+        let (rank_style, rank_font, ordinal) = if extra != 0 { (1, 2, plain.as_ptr() as usize) } else { (0x30, 1, ordinal as usize) };
         if read_i16(stage + l::LEGS) != 0 {
-            tel26_area_button([area, 0, line as u32, 0x30, job_colour(G_GUI_COLOUR_DARK_BLUE), 0xc, 1, pale, ordinal as u32, 7, r as u32]);
+            tel26_area_button([area, 0, line as u32, rank_style, job_colour(G_GUI_COLOUR_DARK_BLUE), 0xc, rank_font, pale, ordinal as u32, 7, r as u32]);
         } else {
-            tel26_area_text([area, 0, line as u32, 0x30, job_colour(G_GUI_COLOUR_DARK_BLUE), 0xc, 1, pale, ordinal as u32]);
+            tel26_area_text([area, 0, line as u32, rank_style, job_colour(G_GUI_COLOUR_DARK_BLUE), 0xc, rank_font, pale, ordinal as u32]);
         }
         write_u8(JOB_TEXT, 0);
         let status = match read_u8(r + row::STATUS) {
@@ -1503,7 +1538,12 @@ pub(crate) unsafe extern "C" fn comp_screens_draw_league_table_tab(stage: usize,
         if let Some(fmt) = status {
             comp_lang_format()(JOB_TEXT, fmt, 0xad9c64usize);
             if read_u8(JOB_TEXT) != 0 {
-                tel26_area_text([area, 1, line as u32, 0x30, job_colour(0xaebdcc), 0xc, 1, pale, JOB_TEXT as u32]);
+                if on(Opt::CompPages) {
+                    let icon = super::comp_pages::zone_cell(read_u8(r + row::STATUS), JOB_TEXT);
+                    tel26_area_text([area, 1, line as u32, PICTURE, 0, 0xc, 1, pale, icon.as_ptr() as u32]);
+                } else {
+                    tel26_area_text([area, 1, line as u32, 0x30, job_colour(0xaebdcc), 0xc, 1, pale, JOB_TEXT as u32]);
+                }
             }
         }
         let club_colour = if exe::human_manager_is_human_club(club, 0, 1, 0, 0) != 0 { yellow } else { pale };
@@ -1520,8 +1560,16 @@ pub(crate) unsafe extern "C" fn comp_screens_draw_league_table_tab(stage: usize,
         };
         let number = |col: u32, v: i32| {
             comp_crt_format()(JOB_TEXT, 0x98806c, v); // "%d"
-            tel26_area_text([area, col, line as u32, 1, 0, 0xc, 2, pale, JOB_TEXT as u32]);
+            tel26_area_text([area, col + extra, line as u32, 1, 0, 0xc, 2, pale, JOB_TEXT as u32]);
         };
+        if extra != 0 {
+            let form = league_tab_form(comp, club, table_type);
+            tel26_area_text([area, 4, line as u32, PICTURE, 0, 0xc, 1, pale, form.as_ptr() as u32]);
+            let gd = read_i16(r + block + row::GOALS_FOR) as i32 - read_i16(r + block + row::GOALS_AGAINST) as i32;
+            let sign = if !on(Opt::CompPages) || gd == 0 { pale } else if gd > 0 { text_word([0x46, 0xc8, 0x6e]) } else { text_word(if on(Opt::CalmLook) { [0xff, 0x7a, 0x70] } else { [0xe8, 0x4c, 0x4c] }) };
+            let gd = CString::new(if gd > 0 { format!("+{gd}") } else { gd.to_string() }).unwrap_or_default();
+            tel26_area_text([area, 5, line as u32, 1, 0, 0xc, 2, sign, gd.as_ptr() as u32]);
+        }
         number(4, played);
         number(5, read_i8(r + block + row::WON) as i32);
         number(6, read_i8(r + block + row::DRAWN) as i32);
@@ -1529,7 +1577,11 @@ pub(crate) unsafe extern "C" fn comp_screens_draw_league_table_tab(stage: usize,
         number(8, read_i16(r + block + row::GOALS_FOR) as i32);
         number(9, read_i16(r + block + row::GOALS_AGAINST) as i32);
         comp_crt_format()(JOB_TEXT, 0x98806c, read_i16(r + block + row::POINTS) as i32);
-        tel26_area_text([area, 0xa, line as u32, 0x30, job_colour(JOB_COLOUR_3192), 0xc, 1, pale, JOB_TEXT as u32]);
+        if extra != 0 {
+            tel26_area_text([area, 0xc, line as u32, 1, 0, 0xc, 2, yellow, JOB_TEXT as u32]);
+        } else {
+            tel26_area_text([area, 0xa, line as u32, 0x30, job_colour(JOB_COLOUR_3192), 0xc, 1, pale, JOB_TEXT as u32]);
+        }
         line += 1;
     }
     if small {
@@ -1584,6 +1636,20 @@ pub(crate) unsafe extern "C" fn comp_screens_draw_league_table_tab(stage: usize,
         exe::area_set_scroll_row((display as isize + 4 + area as i16 as isize * 0xbf1) as usize, scroll);
     }
     set_screen_param(7, area as i16 as isize as usize);
+}
+
+/// The form of `club` in the table as a picture widget's text, "formmid:WWDL-": all matches, those at home or away.
+unsafe fn league_tab_form(comp: usize, club: Club, table_type: usize) -> CString {
+    let stats = read_usize(comp + 8);
+    let mut text = [0u8; 0x33];
+    if stats != 0 && read_usize(stats + comp_stats_obj::CLUBS) != 0 {
+        let entries = (0..read_i32(stats + comp_stats_obj::CLUB_COUNT)).map(|i| read_usize(stats + comp_stats_obj::CLUBS) + i as usize * comp_stats_obj::CLUB_ENTRY_SIZE);
+        if let Some(entry) = entries.into_iter().find(|&e| read_i32(e) == read_i32(club.addr())) {
+            comp_stats_form_text(text.as_mut_ptr() as usize, entry + [0xe, 0x13, 0x18][table_type.min(2)]);
+        }
+    }
+    let letters: String = text.iter().take_while(|&&c| c != 0).map(|&c| c as char).collect();
+    CString::new(format!("formmid:{letters}")).unwrap_or_default()
 }
 
 /// Comparer for `comp_screens_draw_league_table_tab`: side by side over the display list (`compare_match_screen_build`)
@@ -1737,6 +1803,9 @@ pub(crate) unsafe extern "C" fn comp_screens_draw_cup_rounds_tab(cup_: usize, to
             last_tie = k;
             home_end = line;
             shown = 1;
+            for j in 0..n_home.max(n_away).max(1) {
+                match_row_card(area, line + j, k); // (one shade for all lines of the tie)
+            }
             for j in 0..n_home.max(0) {
                 let club = cup_tab_team_club(cup_, home[j as usize]);
                 cup_tab_team_origin(comp, area, 0, home_end, club);
@@ -1744,7 +1813,7 @@ pub(crate) unsafe extern "C" fn comp_screens_draw_cup_rounds_tab(cup_: usize, to
                 home_end += 1;
             }
             if read_u8(tie + cup_tie::FIRST_MATCH_HOME_GOALS) == 0xff {
-                comp_lang_format()(JOB_TEXT, 0x99c1b4); // "v"
+                versus_text();
                 tel26_area_text([area, 4, line as u32, 1, 0, 0xc, 3, marks, JOB_TEXT as u32]);
             } else {
                 cup_tab_score_row(cup_, area, line, round, k, tie);
@@ -2371,6 +2440,16 @@ pub(crate) unsafe extern "C" fn comp_screens_draw_team_stats_tab(comp: usize, to
             return;
         }
     }
+    let dressed = on(Opt::CompPages);
+    let kind = super::comp_pages::stat_kind(&heading);
+    let mut most = 0f32;
+    for i in 0..if dressed { count.max(0) as usize } else { 0 } {
+        let e = table + i * 0x76;
+        if read_i32(e) != -1 {
+            exe::comp_stats_format_team_stat(read_usize(comp.addr() + 8), e, stat as u32, JOB_TEXT, 0x7d0, 1);
+            most = most.max(super::comp_pages::cell_number(JOB_TEXT));
+        }
+    }
     let mut k: i32 = 0;
     let mut e = table;
     while k < count {
@@ -2378,7 +2457,12 @@ pub(crate) unsafe extern "C" fn comp_screens_draw_team_stats_tab(comp: usize, to
         if id != -1 {
             let club = Club(read_usize(G_CLUB_TABLE).wrapping_add((id as usize).wrapping_mul(club::SIZE)));
             let place = exe::utils_format_ordinal(row + 1, -1);
-            tel26_area_text([area, 0, row as u32, 0x30, job_colour(G_GUI_COLOUR_DARK_BLUE), 0xc, 1, pale, place as u32]);
+            if dressed && row < 3 {
+                let medal = super::comp_pages::place_cell(row + 1, place as usize);
+                tel26_area_text([area, 0, row as u32, PICTURE, 0, 0xc, 1, pale, medal.as_ptr() as u32]);
+            } else {
+                tel26_area_text([area, 0, row as u32, 0x30, job_colour(G_GUI_COLOUR_DARK_BLUE), 0xc, 1, pale, place as u32]);
+            }
             let human = exe::human_manager_is_human_club(club, 0, 1, 0, 0) != 0;
             comp_crt_format()(JOB_TEXT, 0x987ff0, club.addr() + club::NAME); // "  %s"
             tel26_area_button([area, 1, row as u32, 1, 0, 9, 3, if human { yellow } else { pale }, JOB_TEXT as u32, 0x7d5, club.addr() as u32]);
@@ -2387,7 +2471,12 @@ pub(crate) unsafe extern "C" fn comp_screens_draw_team_stats_tab(comp: usize, to
                 tel26_area_button([area, 2, row as u32, 1, 0, 1, 2, yellow, (club.nation().addr() + nation::SHORT_NAME) as u32, 0x7d5, team as u32]);
             }
             exe::comp_stats_format_team_stat(read_usize(comp.addr() + 8), e, stat as u32, JOB_TEXT, 0x7d0, 1);
-            tel26_area_text([area, 3, row as u32, 0x30, job_colour(JOB_COLOUR_3192), 0xc, 1, pale, JOB_TEXT as u32]);
+            if dressed {
+                let cell = super::comp_pages::value_cell(kind, JOB_TEXT, most);
+                tel26_area_text([area, 3, row as u32, PICTURE, 0, 0xc, 1, pale, cell.as_ptr() as u32]);
+            } else {
+                tel26_area_text([area, 3, row as u32, 0x30, job_colour(JOB_COLOUR_3192), 0xc, 1, pale, JOB_TEXT as u32]);
+            }
             row += 1;
         }
         k += 1;
@@ -2471,6 +2560,16 @@ pub(crate) unsafe extern "C" fn comp_screens_draw_player_stats_tab(comp: usize, 
             return;
         }
     }
+    let dressed = on(Opt::CompPages);
+    let kind = super::comp_pages::stat_kind(&heading);
+    let mut most = 0f32;
+    for i in 0..if dressed { count.max(0) as usize } else { 0 } {
+        let p = table + 4 + i * 0x2d;
+        if read_i32(p) != -1 {
+            exe::comp_stats_format_player_stat(read_usize(comp.addr() + 8), p - 4, stat as u32, JOB_TEXT, 0x7d0, 1);
+            most = most.max(super::comp_pages::cell_number(JOB_TEXT));
+        }
+    }
     let mut k: i32 = 0;
     let mut p = table + 4;
     while k < count {
@@ -2478,7 +2577,12 @@ pub(crate) unsafe extern "C" fn comp_screens_draw_player_stats_tab(comp: usize, 
         if id != -1 {
             let staff = Staff(read_usize(G_STAFF_TABLE).wrapping_add((id as usize).wrapping_mul(staff::SIZE)));
             let place = exe::utils_format_ordinal(row + 1, -1);
-            tel26_area_text([area, 0, row as u32, 0x30, job_colour(G_GUI_COLOUR_DARK_BLUE), 0xc, 1, pale, place as u32]);
+            if dressed && row < 3 {
+                let medal = super::comp_pages::place_cell(row + 1, place as usize);
+                tel26_area_text([area, 0, row as u32, PICTURE, 0, 0xc, 1, pale, medal.as_ptr() as u32]);
+            } else {
+                tel26_area_text([area, 0, row as u32, 0x30, job_colour(G_GUI_COLOUR_DARK_BLUE), 0xc, 1, pale, place as u32]);
+            }
             if comp.club_sides() == 4 {
                 covered!("tel22_3 player stats national");
                 let nation = staff.nation().addr();
@@ -2503,7 +2607,12 @@ pub(crate) unsafe extern "C" fn comp_screens_draw_player_stats_tab(comp: usize, 
                 }
             }
             exe::comp_stats_format_player_stat(read_usize(comp.addr() + 8), p - 4, stat as u32, JOB_TEXT, 0x7d0, 1);
-            tel26_area_text([area, 3, row as u32, 0x30, job_colour(JOB_COLOUR_3192), 0xc, 1, pale, JOB_TEXT as u32]);
+            if dressed {
+                let cell = super::comp_pages::value_cell(kind, JOB_TEXT, most);
+                tel26_area_text([area, 3, row as u32, PICTURE, 0, 0xc, 1, pale, cell.as_ptr() as u32]);
+            } else {
+                tel26_area_text([area, 3, row as u32, 0x30, job_colour(JOB_COLOUR_3192), 0xc, 1, pale, JOB_TEXT as u32]);
+            }
             row += 1;
         }
         k += 1;
@@ -2599,6 +2708,10 @@ pub(crate) unsafe extern "C" fn comp_screens_handle_comp_screen_click(widget: u3
             return -4;
         }
         0x19 => return comp_click_print_button(comp, w),
+        a if a as i32 == DASHBOARD_ACTION && on(Opt::Dashboard) => {
+            dashboard_open(read_usize(comp + 4));
+            return -4;
+        }
         _ => {}
     }
     if tel26_item_id(w) == 2 && tel26_item_value(w) as usize != get_screen_param(1) {
@@ -3124,7 +3237,16 @@ pub(crate) unsafe extern "C" fn comp_screens_draw_history_winners_tab(object: us
     };
     let area = tel26_add_area(current_human_display(), [0x6e, top as u32, 0x30c, bottom as u32, columns as u32, weights as u32,
                                                         winner_rows as u32, 0, 2, 0, u32::MAX]);
-    let heading = |col: u32| tel26_area_text([area, col, 0, 0x30, job_colour(G_GUI_COLOUR_GREY), 0xc, 1, job_colour(G_GUI_COLOUR_PALE_GREY), JOB_TEXT as u32]);
+    let dressed = on(Opt::CompPages);
+    let places: u32 = if kind == 3 { 3 } else { 2 };
+    let heading = |col: u32| {
+        if dressed && (1..=places).contains(&col) {
+            let head = super::comp_pages::head_cell(col - 1, JOB_TEXT);
+            tel26_area_text([area, col, 0, PICTURE, 0, 0xc, 1, job_colour(G_GUI_COLOUR_PALE_GREY), head.as_ptr() as u32])
+        } else {
+            tel26_area_text([area, col, 0, 0x30, job_colour(G_GUI_COLOUR_GREY), 0xc, 1, job_colour(G_GUI_COLOUR_PALE_GREY), JOB_TEXT as u32])
+        }
+    };
     let comp_id = read_u32(read_usize(object + 4));
     if comp_id == read_u32(COMP_HISTORY_OLYMPICS_ID) {
         comp_lang_format()(JOB_TEXT, 0x99c80c, 0xad9c64); // "Gold"
@@ -3149,8 +3271,17 @@ pub(crate) unsafe extern "C" fn comp_screens_draw_history_winners_tab(object: us
         heading(hosts as i32 as u32);
     }
     // one club cell: "  name", a button when the club's +0x53 record has +0x71 (id 0x7d5, the club), else text
+    // (the winner's titles so far, added after his name)
+    let titles = core::cell::Cell::new(0usize);
     let club_cell = |club: usize, col: u32, row: u32, colour: u32| {
         comp_crt_format()(JOB_TEXT, 0x987ff0, club + club::SHORT_NAME); // "  %s"
+        let n = titles.replace(0);
+        if n > 0 {
+            let mut name = std::ffi::CStr::from_ptr(JOB_TEXT as *const core::ffi::c_char).to_bytes().to_vec();
+            name.extend(format!(" ({n})").bytes());
+            name.push(0);
+            copy_c_string(JOB_TEXT, name.as_ptr() as usize);
+        }
         let rec = Nation(read_usize(club + club::NATION));
         if !rec.is_null() && (rec.continent() as u32) != 0 {
             tel26_area_button([area, col, row, 1, 0, 1, style, colour, JOB_TEXT as u32, 0x7d5, club as u32]);
@@ -3163,13 +3294,27 @@ pub(crate) unsafe extern "C" fn comp_screens_draw_history_winners_tab(object: us
     };
     if first > -1 && first <= last {
         let mut row = 1u32;
+        // (dressed: a season, winner and runner-up stored twice is shown once)
+        let mut entries: Vec<usize> = Vec::new();
+        let mut seen = Vec::new();
         for i in first..=last {
             let entry = read_usize(G_CLUB_COMP_HISTORY_TABLE) + i as usize * 0x1a;
+            let key = (read_i16(entry + 8), read_usize(entry + 0xa), read_usize(entry + 0xe));
+            if !dressed || !seen.contains(&key) {
+                seen.push(key);
+                entries.push(entry);
+            }
+        }
+        let winners: Vec<(i16, usize)> = entries.iter().map(|&e| (read_i16(e + 8), read_usize(e + 0xa))).collect();
+        for (at, &entry) in entries.iter().enumerate() {
             comp_crt_format()(JOB_TEXT, 0x98806c, read_i16(entry + 8) as i32); // "%d"
-            tel26_area_text([area, 0, row, 0x30, job_colour(G_GUI_COLOUR_DARK_BLUE), 0xc, 1, job_colour(G_GUI_COLOUR_PALE_GREY), JOB_TEXT as u32]);
+            tel26_area_text([area, 0, row, 0x30, if dressed { look_year() as u32 } else { job_colour(G_GUI_COLOUR_DARK_BLUE) }, 0xc, 1, job_colour(G_GUI_COLOUR_PALE_GREY), JOB_TEXT as u32]);
             for (off, col) in [(0xa, 1u32), (0xe, 2)] {
                 let club = read_usize(entry + off);
                 if club != 0 {
+                    if dressed && col == 1 {
+                        titles.set(super::comp_pages::titles(&winners, at));
+                    }
                     club_cell(club, col, row, human_colour(club));
                 }
             }
@@ -4265,9 +4410,15 @@ pub(crate) unsafe extern "C" fn comp_screens_add_fixture_row(fixture: usize, are
     let home = fixture.home_club().addr();
     let away = fixture.away_club().addr();
     let r = *row;
+    match_row_card(area, r, r);
     fixture_row_side_cell(fixture.addr(), home, fixture.home_side_mark(), 0, area, r, id);
     fixture_row_club_cell(home, fixture.home_side_mark(), 2, area, r);
-    let (yellow, score) = (job_colour(G_GUI_COLOUR_YELLOW), job_colour(JOB_COLOUR_BDE8));
+    let (yellow, mut score) = (job_colour(G_GUI_COLOUR_YELLOW), job_colour(JOB_COLOUR_BDE8));
+    let mut versus = score;
+    if on(Opt::CompPages) {
+        // the score gold, "v" grey
+        (score, versus) = (text_word([0xe0, 0xb8, 0x50]), text_word([0x8a, 0x90, 0x98]));
+    }
     let (mut home_mark, mut away_mark) = ([0u8; 8], [0u8; 8]);
     let style = if (fixture.home_aggregate() as u8) != 0xff {
         comp_crt_format()(home_mark.as_mut_ptr() as usize, 0x98806c, (fixture.home_aggregate() as u8) as i8 as i32); // "%d"
@@ -4348,8 +4499,8 @@ pub(crate) unsafe extern "C" fn comp_screens_add_fixture_row(fixture: usize, are
         comp_lang_format()(JOB_TEXT, 0x9918d4); // "view"
         tel26_area_button([area, 4, r as u32, 1, 0, 0xc, 1, yellow, JOB_TEXT as u32, 0x7d2, fixture.addr() as u32]);
     } else {
-        comp_lang_format()(JOB_TEXT, 0x99c1b4); // "v"
-        tel26_area_button([area, 4, r as u32, 1, 0, 0xc, 3, score, JOB_TEXT as u32, 0x7d2, fixture.addr() as u32]); // tel23_3 the unplayed link's style
+        versus_text();
+        tel26_area_button([area, 4, r as u32, 1, 0, 0xc, 3, versus, JOB_TEXT as u32, 0x7d2, fixture.addr() as u32]); // tel23_3 the unplayed link's style
     }
     fixture_row_club_cell(away, fixture.away_side_mark() as u8, 6, area, r);
     fixture_row_side_cell(fixture.addr(), away, fixture.away_side_mark() as u8, 8, area, r, id);
@@ -6584,7 +6735,7 @@ pub(crate) unsafe fn cup_tab_team_name(area: u32, col: u32, line: i32, club: usi
         comp_lang_format()(JOB_TEXT, 0x99c374, g, g, club.addr() + club::SHORT_NAME);
     }
     let colour = if exe::human_manager_is_human_club(club, 0, 1, 0, 0) != 0 { job_colour(G_GUI_COLOUR_YELLOW) } else { job_colour(G_GUI_COLOUR_PALE_GREY) };
-    tel26_area_button([area, col, line as u32, 1, 0, 1, 3, colour, JOB_TEXT as u32, 0x7d5, club.addr() as u32]);
+    tel26_area_button([area, col, line as u32, 1, 0, match_side(col), 3, colour, JOB_TEXT as u32, 0x7d5, club.addr() as u32]);
 }
 
 /// The cup's team table entry `team` (6-byte entries: +0 the club, +5 the status).
@@ -7013,10 +7164,17 @@ pub(crate) unsafe fn comp_history_records_tab(object: usize, top: i32, bottom: i
         }
         exe::comp_stats_get_record_title(stats, kind, heading.as_mut_ptr(), 0x7d0);
         comp_crt_format()(JOB_TEXT, 0x987ff0, heading.as_ptr()); // "  %s"
-        tel26_area_button([area, 0, row as u32, 2, 0, 1, 2, job_colour(G_GUI_COLOUR_PALE_GREY), JOB_TEXT as u32, 4, kind]);
+        // (`CompPages`: the label grey, the value line in colour with room for a crest before it)
+        let dressed = on(Opt::CompPages);
+        let label = if dressed { G_GUI_COLOUR_GREY } else { G_GUI_COLOUR_PALE_GREY };
+        tel26_area_button([area, 0, row as u32, 2, 0, 1, 2, job_colour(label), JOB_TEXT as u32, 4, kind]);
         exe::comp_stats_get_record_text(stats, view as u32, kind, t);
         tel26_area_text([area, 1, row as u32, 2, 0, 1, 1, 0, 0]);
-        (exe::text_draw_wrapped((t) as *mut usize as usize, area, x + 8, 0x2ee, &mut row, 1, job_colour(G_GUI_COLOUR_YELLOW), 2, 0) as u32);
+        let from = read_i16(current_human_display() + display_list::ITEM_COUNT);
+        (exe::text_draw_wrapped((t) as *mut usize as usize, area, x + if dressed { 0x1c } else { 8 }, 0x2ee, &mut row, 1, job_colour(G_GUI_COLOUR_YELLOW), 2, 0) as u32);
+        if dressed {
+            super::comp_pages::dress_record(from, t, 1);
+        }
         row += 1;
     }
     while row < rows as i32 {
@@ -7103,7 +7261,12 @@ pub(crate) unsafe fn history_list_tab(object: usize, top: i32, bottom: i32, tabl
         tel26_area_text([area, 0, row as u32, 0x30, job_colour(G_GUI_COLOUR_DARK_BLUE), 0xc, 1, job_colour(G_GUI_COLOUR_PALE_GREY), JOB_TEXT as u32]);
         comp_stats_season_record_text(stats, record + 2, view as u32, t);
         tel26_area_text([area, 1, row as u32, 2, 0, 1, 2, 0, 0]);
-        history_draw_wrapped(t, area, 0xbe, 0x2ee, &mut row, 2, job_colour(G_GUI_COLOUR_YELLOW), 2); // tel23_1 the record text's x
+        let from = read_i16(current_human_display() + display_list::ITEM_COUNT);
+        let dressed = on(Opt::CompPages);
+        history_draw_wrapped(t, area, if dressed { 0xd2 } else { 0xbe }, 0x2ee, &mut row, 2, job_colour(G_GUI_COLOUR_YELLOW), 2); // tel23_1 the record text's x
+        if dressed {
+            super::comp_pages::dress_record(from, t, 2);
+        }
         row += 1;
     }
     while row < rows as i32 {
@@ -7224,7 +7387,8 @@ pub(crate) unsafe fn news_set_item_slot(a: u32, b: u32, slot: u32, value: u32, e
 /// The popup of a menu button (x 0x69..0x78, y 0xf..0x23, colours `colour_a`/`colour_b`, no text): the button
 /// (`add_button_item`) and its popup area (flags 0x30); returns the area.
 pub(crate) unsafe fn related_comps_popup(colour_a: u32, colour_b: u32) -> u32 {
-    let button = tel26_add_button([0x69, 0xf, 0x78, 0x23, 0x30, colour_a, 0xc, 1, colour_b, 0, 0, 0]);
+    let [rx1, ry1, rx2, ry2] = look_related();
+    let button = tel26_add_button([rx1, ry1, rx2, ry2, 0x30, colour_a, 0xc, 1, colour_b, 0, 0, 0]);
     tel26_add_area(current_human_display(), [0, 0, 0, 0, 0, 0, 0, 0, 0x30, job_colour(JOB_COLOUR_31AA), button])
 }
 
@@ -7320,7 +7484,8 @@ pub(crate) unsafe fn fixture_row_side_cell(fixture: usize, club: usize, mark: u8
         if read_usize(home + club::NATION) == read_usize(away + club::NATION) && club.division().addr() != 0 {
             return division_cell(club.division().addr());
         }
-        if exe::database_is_national_team(club) != 0 {
+        // (`Crests`: a national team's code becomes its flag, `dress_widget`)
+        if exe::database_is_national_team(club) != 0 && !(on(Opt::Crests) && club.nation().addr() != 0) {
             return cell(0, None);
         }
         return nation_cell(club.nation().addr());
@@ -7338,7 +7503,28 @@ pub(crate) unsafe fn fixture_row_club_cell(club: usize, mark: u8, column: u32, a
     let club = Club(club);
     let colour = if exe::human_manager_is_human_club(club, 0, 1, 0, 0) != 0 { job_colour(G_GUI_COLOUR_YELLOW) } else { job_colour(G_GUI_COLOUR_PALE_GREY) };
     let id = if mark != 0 { 0x7d5 } else { 0x7d6 };
-    tel26_area_button([area, column, row as u32, 1, 0, 1, 3, colour, (club.addr() + club::SHORT_NAME) as u32, id, club.addr() as u32]);
+    tel26_area_button([area, column, row as u32, 1, 0, match_side(column), 3, colour, (club.addr() + club::SHORT_NAME) as u32, id, club.addr() as u32]);
+}
+
+/// The alignment of a club in a match row: with the Modern UI the home club (column 2) stands against the middle.
+unsafe fn match_side(column: u32) -> u32 {
+    if on(Opt::ModernLook) && column == 2 { 0x40 } else { 1 }
+}
+
+/// The text between two clubs that still have to play: the game's "v", with the look "VS" in its badge (`look::is_versus`).
+unsafe fn versus_text() {
+    comp_lang_format()(JOB_TEXT, 0x99c1b4); // "v"
+    if on(Opt::ModernLook) {
+        core::ptr::copy_nonoverlapping(c"VS".as_ptr() as *const u8, JOB_TEXT as *mut u8, 3);
+    }
+}
+
+/// The card behind a match row (`comp_pages_picture`); not on a screen near the 1200 widgets it can hold.
+unsafe fn match_row_card(area: u32, row: i32, shade: i32) {
+    if on(Opt::ModernLook) && read_i16(current_human_display() as usize + display_list::ITEM_COUNT) < 1000 {
+        let text = if shade % 2 == 0 { c"cmp:row,0:" } else { c"cmp:row,1:" };
+        tel26_add_item(current_human_display(), [1, 0x70, 0, 0x302, 0, 0, row as u32, PICTURE, 0, 0, 1, 3, 0, text.as_ptr() as u32, 0, 0, 0, area]);
+    }
 }
 
 /// A tie result mark as text: 1 "w", 2 "ww", a negative mark its absolute value; otherwise nothing.

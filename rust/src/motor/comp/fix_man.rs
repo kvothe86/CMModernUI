@@ -1822,7 +1822,7 @@ pub(crate) unsafe fn fixture_matches_filter(f: Fixture, club: u32, comp: u32, ki
 pub(crate) unsafe extern "thiscall" fn find_fixtures(this: usize, dia0: u32, ano0: u32, dia1: u32, ano1: u32, club: u32,
                                                       list: usize, comp: u32, kind: u32, side: u32) -> u32 {
     let (kind, side) = (kind as u8, side as u8);
-    let mut nations = [0xffu8; 8];
+    let mut nations = [0xffu8; 9];
     let mut n = 0usize;
     if club != u32::MAX {
         let reg = club_at(club as isize).addr();
@@ -1864,16 +1864,21 @@ pub(crate) unsafe extern "thiscall" fn find_fixtures(this: usize, dia0: u32, ano
                 if l == 0 {
                     continue;
                 }
-                let mut f = list_first(l);
-                while f != 0 {
-                    if fixture_matches_filter(Fixture(f), club, comp, kind, side) {
+                // (matches played at once read the same list: its own cursor would make one of them skip fixtures)
+                let mut node = Llist(l).head();
+                while node != 0 {
+                    let f = read_usize(node + llist_node::DATA);
+                    if f != 0 && fixture_matches_filter(Fixture(f), club, comp, kind, side) {
                         if list != 0 && list_append_fixture(list, f) == 0 {
                             show_error_at(0x9cc208, 0x93b);
                             return total & 0xffff;
                         }
                         total = total.wrapping_add(1);
                     }
-                    f = list_next_item(l);
+                    node = read_usize(node + llist_node::NEXT);
+                }
+                if !crate::rng::in_stream() {
+                    write_usize(l + llist::CURSOR, 0); // where the original leaves it
                 }
             }
         }

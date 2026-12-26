@@ -13,6 +13,9 @@ pub(crate) unsafe extern "thiscall" fn record_events(e: usize, desc: *mut u32, h
     if desc.is_null() {
         return 0;
     }
+    if let Some(r) = record_events_kept(e, desc, human) {
+        return r;
+    }
     let (um, dois) = match_event_files(human != 0);
     let (mut versao, mut how_many, mut numero) = (0i32, 0i32, 0i32);
     let mut ids = [-1i32, -1];
@@ -71,6 +74,39 @@ pub(crate) unsafe extern "thiscall" fn record_events(e: usize, desc: *mut u32, h
     exe::crt_fwrite(&how_many as *const i32 as usize, 4, 1, f);
     exe::crt_fclose(f);
     (r != 0) as u8
+}
+
+/// `record_events` into a file with room, through a handle that stays open (the same bytes at the same places).
+/// None: a file is missing, odd or full, or a write fails; the original way then does it all.
+unsafe fn record_events_kept(e: usize, desc: *mut u32, human: u8) -> Option<u8> {
+    let (um, dois) = match_event_files(human != 0);
+    for name in [um, dois] {
+        let path = c_string_bytes(exe::utils_build_file_path(0x987da0, name));
+        let mut head = [0u8; 12];
+        if !crate::history_files::read_at(&path, &mut head, 0) {
+            return None;
+        }
+        let int = |k: usize| i32::from_le_bytes(head[k..k + 4].try_into().unwrap());
+        let (version, number, count) = (int(0), int(4), int(8));
+        if version != 1 {
+            return None;
+        }
+        if count >= 0x9c4 {
+            continue;
+        }
+        let end = crate::history_files::len(&path)?;
+        let n = *((e + 6) as *const i16) as i32;
+        let events = core::slice::from_raw_parts((e + match_events_fields::ENTRIES) as *const u8, n.max(0) as usize * 0xe);
+        if !crate::history_files::write_at(&path, events, end) || !crate::history_files::write_at(&path, &(count + 1).to_le_bytes(), 8) {
+            return None;
+        }
+        *desc = end as u32;
+        *desc.add(1) = n as u32;
+        *desc.add(2) = number as u32;
+        *(desc.add(3) as *mut u8) = human;
+        return Some((n > 0) as u8);
+    }
+    None
 }
 
 /// Reads back the events described in `desc` from the file with the right number.
@@ -1047,6 +1083,10 @@ pub(crate) unsafe extern "thiscall" fn commentate_on_panel(nar: usize, ev: usize
                 }
             }
         }
+        if on(Opt::ModernLook) {
+            let letters = legible_pixel(u16::from_le_bytes([cor2[0], cor2[1]]), u16::from_le_bytes([cor1[0], cor1[1]]));
+            cor1[..2].copy_from_slice(&letters.to_le_bytes());
+        }
         exe::screenmanager_set_widget_colour(SOM, panel, core::ptr::read_unaligned(cor2.as_ptr() as *const u32));
         exe::screenmanager_set_widget_font(SOM, panel, font);
         exe::screenmanager_set_widget_text_colour(SOM, panel, core::ptr::read_unaligned(cor1.as_ptr() as *const u32));
@@ -1083,6 +1123,11 @@ pub(crate) unsafe extern "thiscall" fn commentate_on_panel(nar: usize, ev: usize
 }
 
 // simplification: draws on the panel and plays sound; no comparison of its own (only runs with the match screen).
+
+/// The commentary speeds of ours, as the CM Patcher's x4 and x200 on Fast (0x37): a line waits a quarter of its time, or
+/// not at all (the drawing is what is left).
+pub(crate) const SUPERFAST: u8 = 0x0e;
+pub(crate) const HYPERSPEED: u8 = 1;
 
 /// Advances the commentary queue read position (+0xc, ring of 12), marks the slot and switches the queue off on
 /// reaching write/saved position; returns whether it did.
@@ -1133,6 +1178,7 @@ pub(crate) unsafe extern "thiscall" fn next_event(t: usize, out: *mut usize) -> 
     let record = *(p as *const i16).add(1) as isize;
     let table = *((0xb68790 + event * 0x12) as *const isize);
     let text = *((table + record * 0x110 + (event_variant::LIVE_TEXT as isize)) as *const *const u8);
+    let text = if text.is_null() && on(Opt::MatchTextGuard) { c"".as_ptr() as *const u8 } else { text };
     let n = {
         let mut k = 0usize;
         while *text.add(k) != 0 {
@@ -1747,7 +1793,7 @@ pub(crate) unsafe extern "thiscall" fn sounds_finished(e: usize, ativos: *const 
         }
         let start = read_u32(e + commentary_queue::SOUND_START_TIMES + 4 * k);
         let end = read_u32(e + commentary_queue::SOUND_DURATION).wrapping_add(start);
-        let passed = now > end || now < start;
+        let passed = now > end || now < start || read_u8(e + commentary_queue::COMMENTARY_SPEED) == HYPERSPEED;
         let canal = (e + commentary_queue::SOUND_CHANNELS + k) as *mut u8;
         if *canal != 0xff {
             if *canal == 0xfe {

@@ -5884,7 +5884,11 @@ pub(crate) unsafe fn prepare_match_with(m: usize, game: usize, fast: u8, comment
     init_strictness(m + engine::REFEREE, m as u32, referee);
     let comp = read_usize(game + fixture::COMPETITION);
     if read_i32(game) != -2 && *(comp as *const u32) != read_u32(KEY_CLUB_COMP_RESERVE) {
-        write_u32(m + engine::ATTENDANCE, exe::stadium_calculate_match_attendance(read_usize(G_STADIUM), game, m + engine::PITCH_CONDITION));
+        write_u32(m + engine::ATTENDANCE, if on(Opt::RealAttendance) {
+            crate::tweaks::publico::jogo(read_usize(G_STADIUM), game, (m + engine::PITCH_CONDITION) as *mut i32) as u32
+        } else {
+            exe::stadium_calculate_match_attendance(read_usize(G_STADIUM), game, m + engine::PITCH_CONDITION)
+        });
     } else {
         write_u32(m + engine::ATTENDANCE, 0);
         write_u32(m + engine::PITCH_CONDITION, 0);

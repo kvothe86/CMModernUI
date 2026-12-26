@@ -104,10 +104,11 @@ def janela(pid):
 PASTA_CFG = None  # --pasta-cfg
 MESA = 'cm0102_normal_exe'  # the test desktop (--mesa: two runs at the same time, each on its own)
 MIL_E_OITENTA = False  # the clicks in the 1080 mode
+LAYOUT = (800, 600)  # what the clicks are measured in outside the 1080 mode
 ESCALA = True  # False: the GDI exe draws its 800x600 frame 1:1 in the client area
 
 
-def clicar(pid, x, y):
+def clicar(pid, x, y, over=False):
     """A left click at (x, y) of the game's 800x600 frame, by PostMessage (the Lucas's mouse is not touched)."""
     hwnd = janela(pid)
     r = wt.RECT()
@@ -117,10 +118,10 @@ def clicar(pid, x, y):
         y = y * 0x1cc >> 8
         largura, altura = 1920, 1080
     else:
-        largura, altura = 800, 600
+        largura, altura = LAYOUT
     cx, cy = (x * r.right // largura, y * r.bottom // altura) if ESCALA else (x, y)
     ponto = cy << 16 | cx
-    for msg, w in ((0x200, 0), (0x201, 1), (0x202, 0)):  # WM_MOUSEMOVE, WM_LBUTTONDOWN, WM_LBUTTONUP
+    for msg, w in ((0x200, 0), (0x201, 1), (0x202, 0))[:1 if over else 3]:  # WM_MOUSEMOVE, WM_LBUTTONDOWN, WM_LBUTTONUP
         u32.PostMessageW(hwnd, msg, w, ponto)
         time.sleep(0.3)
 

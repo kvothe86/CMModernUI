@@ -104,7 +104,10 @@ pub(crate) unsafe extern "thiscall" fn display_draw_screen(d: usize, x1: u32, y1
     if read_u32(d + display_list::FROZEN) != 0 {
         return 1;
     }
+    let drawing = std::time::Instant::now();
+    cm0102_base::apresentacao::sharp(on(Opt::SharpPicture));
     covered!("tel26_1 draw the screen");
+    hover::hover_forget();
     let fixed = read_u32(0xdd6bda);
     write_u8(DISPLAY_KEY_CHAR, 0);
     if fixed != 0 && read_u8(picture) != 0 {
@@ -131,12 +134,17 @@ pub(crate) unsafe extern "thiscall" fn display_draw_screen(d: usize, x1: u32, y1
                 image = exe::gui_load_rgn_picture(exe::utils_build_file_path(0x9c3718usize, b"default_pic.rgn\0".as_ptr() as usize), old);
             }
             let old = read_usize(d + display_list::BACKGROUND_IMAGE);
-            if image != 0 && image != old {
+            if image != 0 {
                 // fixed: a picture of another size than the screen (800x600 pictures in the 1080 exe, 1920x1080 ones
                 // in the 800x600 exe) covered only part of the screen, or was not painted at all; it is stretched
                 // to the screen, as resolucao.py does to the picture files
-                crate::allocator::aside(|| fit_image_to_screen(image)).unwrap_or_else(|| fit_image_to_screen(image));
-                if old != 0 {
+                let fitted = crate::allocator::aside(|| fit_image_to_screen(image)).unwrap_or_else(|| fit_image_to_screen(image));
+                // (only the one fixed picture: with Background Changes on every picture stays as it is)
+                if fixed != 0 && on(Opt::CalmLook) && on(Opt::ModernLook) {
+                    calm_image(image, fitted);
+                }
+                // (the loader fills the old image again when the sizes are the same: 1680 x 1050 of the pack)
+                if old != 0 && image != old {
                     exe::gui_free_image(old);
                 }
                 write_usize(d + display_list::BACKGROUND_IMAGE, image);
@@ -185,6 +193,9 @@ pub(crate) unsafe extern "thiscall" fn display_draw_screen(d: usize, x1: u32, y1
         display_rect_call(0x5e2eb0, 0, 0, exe_immediate(0x55f5f1 as *const i32), exe_immediate(0x55f5ec as *const i32));
     }
     write_u32(d + display_list::LAID_OUT, 1);
+    if drawing.elapsed().as_millis() > 60 {
+        crate::registro::linha(&format!("slow screen: drawn in {} ms", drawing.elapsed().as_millis()));
+    }
     1
 }
 
@@ -201,6 +212,9 @@ pub(crate) unsafe extern "thiscall" fn display_draw_screen(d: usize, x1: u32, y1
 /// Original: `Display::poll_input` (0x55f620, display.cpp, thiscall).
 pub(crate) unsafe extern "thiscall" fn display_poll_input(d: usize) -> i16 {
     covered!("tel26_1 poll the input");
+    if cm0102_base::apresentacao::sharp(on(Opt::SharpPicture)) {
+        exe::display_draw_screen(d, u32::MAX, u32::MAX, u32::MAX, u32::MAX); // (the window has another size)
+    }
     write_u32(DISPLAY_CURSOR_MODE, 0);
     let focus = read_i16(d + display::FOCUS_ITEM);
     let key = read_u8(d + display::FOCUS_FLAGS);
@@ -208,6 +222,10 @@ pub(crate) unsafe extern "thiscall" fn display_poll_input(d: usize) -> i16 {
         exe::set_cursor_mode(0);
         write_u8(DISPLAY_KEY_CHAR, 0);
         return read_i16(d + display::FOCUS_ITEM);
+    }
+    if let Some(k) = hotkeys::hotkey_item(d) {
+        exe::set_cursor_mode(0);
+        return k;
     }
     for (flag, field) in [(DISPLAY_HOTKEY_PENDING, display_list::HOTKEY_ITEM), (DISPLAY_CLICK_PENDING, display_list::CLICK_ITEM)] {
         if read_u32(flag) != 0 {
@@ -234,6 +252,8 @@ pub(crate) unsafe extern "thiscall" fn display_poll_input(d: usize) -> i16 {
     };
     let f: unsafe extern "thiscall" fn(usize) -> i16 = core::mem::transmute(handler);
     let item = f(d);
+    hotkeys::after_click(d, item);
+    hover::hover_moved();
     exe::set_cursor_mode(read_u32(DISPLAY_CURSOR_MODE));
     item
 }
@@ -252,12 +272,18 @@ pub(crate) unsafe extern "thiscall" fn display_poll_input(d: usize) -> i16 {
 pub(crate) unsafe extern "thiscall" fn display_add_item(d: usize, f0: u32, f1: u32, f2: u32, f3: u32, f4: u32, f5: u32, f6: u32, f7: u32, f8: u32,
     f9: u32, f10: u32, f11: u32, f12: u32, f13: u32, f14: u32, f15: u32, f16: u32, f17: u32) -> i16 {
     let mut f = [f0, f1, f2, f3, f4, f5, f6, f7, f8, f9, f10, f11, f12, f13, f14, f15, f16, f17];
+    if from_host() {
+        return display_add_item_fields(d, f);
+    }
     if display_coords_scaled() {
         let r = scale_rect_1080([f1, f2, f3, f4]);
         f[1..5].copy_from_slice(&r);
-        if f0 as u8 & 2 != 0 && (f11 as i32) < 2 {
+        if f0 as u8 & 2 != 0 && f11 != 0 && (f11 as i32) < 2 { // (the patch turned font 0, the page arrows, into letters)
             f[11] = f11.wrapping_add(1);
         }
+    }
+    if on(Opt::BiggerText) && display_coords_scaled() && f[11] != 0 { // no room for it at 800 x 600; font 0 is the symbols (arrows)
+        f[11] = f[11].wrapping_add(1).min(7);
     }
     display_add_item_fields(d, f)
 }
@@ -1298,49 +1324,188 @@ pub(crate) unsafe fn display_method1(f: usize, this: usize, a: u32) {
     g(this, a)
 }
 
-/// Stretches a loaded 16-bit picture to the screen size (bilinear, per colour channel, 565 or 555 as the screen):
-/// a new pixel buffer replaces the old one and the header takes the new width, height and byte count. A picture
-/// already of the screen's size, or with no memory for the new buffer, is left as it is.
-pub(crate) unsafe fn fit_image_to_screen(image: usize) {
+/// Fits a loaded 16-bit picture to the screen (bilinear, 565 or 555 as the screen): a new pixel buffer replaces the old
+/// one and the header takes the new width, height and byte count. A picture already of the screen's size, or with no
+/// memory for the new buffer, is left as it is.
+///
+/// A wide picture (1680 x 1050, or 1280 x 800) has a dark strip for the menu, 126 of 1680 across, and
+/// the photograph beside it: the strip goes under this screen's menu and the photograph keeps its proportions, filling
+/// the rest; what does not fit goes off the sides evenly and off the foot rather than the top, where the heads are.
+/// Any other picture is stretched.
+/// Returns whether the picture was made anew, with its fine colours.
+pub(crate) unsafe fn fit_image_to_screen(image: usize) -> bool {
+    cm0102_base::fina::forget(image); // (the loader may have filled an old image again)
     let (sw, sh) = (exe_immediate(0x55f393 as *const i32) + 1, exe_immediate(0x55f38e as *const i32) + 1);
     let (w, h) = (read_i32(image), read_i32(image + 4));
     let src = read_usize(image + gui_image::PIXELS);
-    if w <= 0 || h <= 0 || src == 0 || (w == sw && h == sh) {
-        return;
+    if w <= 0 || h <= 0 || src == 0 {
+        return false;
+    }
+    let from = core::slice::from_raw_parts(src as *const u16, (w * h) as usize);
+    // the pack's strip is of one colour, with an emblem under the menu of fewer buttons: it moves to between the last one and the news
+    let flat = |y: i32| from[(y * w) as usize..][..(w * 126 / 1680) as usize].iter().all(|&c| c == from[((h - 1) * w) as usize]);
+    let emblem = w * 2 > h * 3 && flat(h - 1) && flat(h * 97 / 100);
+    if w == sw && h == sh && !emblem {
+        return false;
     }
     let dst = exe::crt_calloc(1, (sw * sh * 2) as u32);
     if dst == 0 {
-        return;
+        return false;
     }
     covered!("bkg fit the background picture to the screen");
-    let g6 = read_u32(SCREEN_PIXEL_FORMAT + dd_pixel_format::GREEN_MASK) == 0x7e0;
-    let (rs, gm) = if g6 { (11, 0x3f) } else { (10, 0x1f) };
-    let split = |p: u16| [(p >> rs) as u32 & 0x1f, (p >> 5) as u32 & gm, p as u32 & 0x1f];
-    let px = |x: i32, y: i32| read_u16(src + (y * w + x) as usize * 2);
-    for y in 0..sh {
-        // the source position of the pixel's centre, in 1/256ths
-        let fy = (((2 * y + 1) * h * 128) / sh - 128).clamp(0, (h - 1) * 256);
-        let (y0, ty) = (fy >> 8, (fy & 0xff) as u32);
-        let y1 = (y0 + 1).min(h - 1);
-        for x in 0..sw {
-            let fx = (((2 * x + 1) * w * 128) / sw - 128).clamp(0, (w - 1) * 256);
-            let (x0, tx) = (fx >> 8, (fx & 0xff) as u32);
-            let x1 = (x0 + 1).min(w - 1);
-            let (a, b, c, e) = (split(px(x0, y0)), split(px(x1, y0)), split(px(x0, y1)), split(px(x1, y1)));
-            let mut out = [0u32; 3];
-            for k in 0..3 {
-                let top = a[k] * (256 - tx) + b[k] * tx;
-                let bottom = c[k] * (256 - tx) + e[k] * tx;
-                out[k] = (top * (256 - ty) + bottom * ty + (1 << 15)) >> 16;
+    let menu = menu_strip();
+    let (xs, ys) = picture_places([w, h], [sw, sh], menu);
+    let fine = cm0102_base::fina::image(image, (sw * sh) as usize);
+    // the three channels 20 bits apart, so that one multiplication does all three without rounding
+    let spread = |p: u16| (p as u64 & 0x1f) | (p as u64 & 0x7e0) << 15 | (p as u64 & 0xf800) << 29;
+    let rows = if emblem { emblem_rows([w, h], sh, menu) } else { ys.clone() };
+    let to = core::slice::from_raw_parts_mut(dst as *mut u16, (sw * sh) as usize);
+    let mix = |a: u64, b: u64, t: u32| a * (32 - t) as u64 + b * t as u64;
+    let line = |out: &mut [u16], mut fine: Option<&mut [u32]>, xs: &[(usize, u32)], (y, ty): (usize, u32)| {
+        let top = &from[y * w as usize..][..w as usize];
+        let foot = &from[(y + 1).min(h as usize - 1) * w as usize..][..w as usize];
+        for (k, (out, &(x, tx))) in out.iter_mut().zip(xs).enumerate() {
+            let at = |line: &[u16], x: usize| spread(line[x]);
+            let right = (x + 1).min(w as usize - 1);
+            let p = mix(mix(at(top, x), at(top, right), tx), mix(at(foot, x), at(foot, right), tx), ty);
+            let part = |shift: u32, scale: u32| (((p >> shift) as u32 & 0xf_ffff) * scale) >> 18; // of 1024 to 8 bits
+            let c = part(40, 2106) << 16 | part(20, 1037) << 8 | part(0, 2106);
+            *out = cm0102_base::fina::to_16(c);
+            if let Some(fine) = fine.as_deref_mut() {
+                fine[k] = c;
             }
-            write_u16(dst + (y * sw + x) as usize * 2, ((out[0] << rs) | (out[1] << 5) | out[2]) as u16);
         }
-    }
+    };
+    // a quarter of the rows on each of four cores
+    let (high, wide, menu) = ((sh as usize).div_ceil(4), sw as usize, menu as usize);
+    let mut fine_parts = fine.chunks_mut(high * wide);
+    std::thread::scope(|t| {
+        for (part, places) in to.chunks_mut(high * wide).zip(ys.chunks(high).zip(rows.chunks(high))) {
+            let (fine, line, xs) = (fine_parts.next().unwrap_or_default(), &line, &xs);
+            t.spawn(move || {
+                let mut fine_rows = fine.chunks_exact_mut(wide);
+                for (row, (&y, &strip_y)) in part.chunks_exact_mut(wide).zip(places.0.iter().zip(places.1)) {
+                    let (strip, photo) = row.split_at_mut(menu);
+                    let (strip_fine, photo_fine) = fine_rows.next().map(|f| f.split_at_mut(menu)).unzip();
+                    line(strip, strip_fine, &xs[..menu], strip_y);
+                    line(photo, photo_fine, &xs[menu..], y);
+                }
+            });
+        }
+    });
     exe::crt_free(src);
     write_usize(image + gui_image::PIXELS, dst);
     write_i32(image, sw);
     write_i32(image + 4, sh);
     write_u32(image + 8, (sw * sh * 2) as u32);
+    true
+}
+
+/// The width of the screen's menu strip.
+unsafe fn menu_strip() -> i32 {
+    if !display_coords_scaled() { 90 } else if is_1680() { 126 } else { 127 }
+}
+
+/// A colour of a background picture in the calm look: less colour, most of it dark blue.
+pub(crate) fn calm_colour(c: u32) -> u32 {
+    const NAVY: [u32; 3] = [0x14, 0x1c, 0x28];
+    const KEPT: u32 = 104; // of 256
+    let [_, r, g, b] = c.to_be_bytes().map(u32::from);
+    let grey = (r * 77 + g * 150 + b * 29) >> 8;
+    let part = |v: u32, navy: u32| ((v * 5 + grey * 3) / 8 * KEPT + navy * (256 - KEPT)) >> 8;
+    part(r, NAVY[0]) << 16 | part(g, NAVY[1]) << 8 | part(b, NAVY[2])
+}
+
+/// The fixed background picture (Background Changes off) right of the menu strip in the calm look (option `CalmLook`),
+/// once when it is loaded.
+unsafe fn calm_image(image: usize, fitted: bool) {
+    use cm0102_base::fina;
+    let (w, h, pixels) = (read_i32(image) as usize, read_i32(image + 4) as usize, read_usize(image + gui_image::PIXELS));
+    let menu = menu_strip() as usize;
+    if pixels == 0 || w <= menu || h == 0 {
+        return;
+    }
+    let to = core::slice::from_raw_parts_mut(pixels as *mut u16, w * h);
+    let fine = fina::image(image, w * h);
+    let part = w * h.div_ceil(4);
+    let mut fine_parts = fine.chunks_mut(part);
+    std::thread::scope(|t| {
+        for rows in to.chunks_mut(part) {
+            let fine = fine_parts.next().unwrap_or_default();
+            t.spawn(move || {
+                for (k, p) in rows.iter_mut().enumerate() {
+                    let known = if fitted { fine.get(k).copied() } else { None };
+                    let mut c = known.unwrap_or_else(|| fina::from_16(*p));
+                    if k % w >= menu {
+                        c = calm_colour(c);
+                        *p = fina::to_16(c);
+                    }
+                    if let Some(f) = fine.get_mut(k) {
+                        *f = c;
+                    }
+                }
+            });
+        }
+    });
+}
+
+#[test]
+fn a_calm_picture_is_dark_and_keeps_its_light_and_dark() {
+    let light = |c: u32| c.to_be_bytes().iter().map(|&v| v as u32).sum::<u32>();
+    let (white, yellow, black) = (light(calm_colour(0xffffff)), light(calm_colour(0xffe000)), light(calm_colour(0)));
+    assert!(white > yellow && yellow > black && white < 0x180);
+}
+
+/// For each column and row of a screen of `to`: the picture's column or row it shows and the part (of 32) of the next
+/// one, as `fit_image_to_screen` says. `menu` is the width of the screen's menu strip.
+pub(crate) fn picture_places([w, h]: [i32; 2], [sw, sh]: [i32; 2], menu: i32) -> (Vec<(usize, u32)>, Vec<(usize, u32)>) {
+    // `n` places over the part of the picture from `a`, `len` long; pixel centres on pixel centres
+    let along = |n: i32, a: f64, len: f64, last: i32| {
+        (0..n).map(move |k| {
+            let at = (a + (k as f64 + 0.5) * len / n as f64 - 0.5).clamp(0.0, (last - 1) as f64);
+            (at as usize, (at.fract() * 32.0) as u32)
+        })
+    };
+    if w * 2 <= h * 3 {
+        return (along(sw, 0.0, w as f64, w).collect(), along(sh, 0.0, h as f64, h).collect());
+    }
+    let strip = (w * 126 / 1680) as f64;
+    let (photo, view) = (w as f64 - strip, (sw - menu) as f64);
+    let scale = (view / photo).max(sh as f64 / h as f64);
+    let (across, down) = (view / scale, sh as f64 / scale);
+    let columns = along(menu, 0.0, strip, strip as i32).chain(along(sw - menu, strip + (photo - across) / 2.0, across, w)).collect();
+    (columns, along(sh, (h as f64 - down) * 0.15, down, h).collect())
+}
+
+/// The strip's rows with its emblem (its middle at 0.802 of the picture) in the middle between the menu's last button and
+/// "You Have News" (0.847 of the screen).
+pub(crate) fn emblem_rows([w, h]: [i32; 2], sh: i32, menu: i32) -> Vec<(usize, u32)> {
+    let scale = menu as f64 / (w * 126 / 1680) as f64;
+    (0..sh).map(|k| {
+        let at = (h as f64 * 0.802 + (k as f64 + 0.5 - sh as f64 * 0.847) / scale - 0.5).clamp(0.0, (h - 1) as f64);
+        (at as usize, (at.fract() * 32.0) as u32)
+    }).collect()
+}
+
+#[cfg(test)]
+#[test]
+fn pictures_keep_their_proportions() {
+    for (sh, menu) in [(1050, 126), (1080, 127), (600, 90)] {
+        let rows = emblem_rows([1680, 1050], sh, menu);
+        assert!(rows.len() == sh as usize && rows.iter().all(|r| r.0 < 1050) && (rows[(sh as f64 * 0.847) as usize].0 as i32 - 842).abs() < 2);
+    }
+    // the same size: every place is itself
+    let (x, y) = picture_places([1680, 1050], [1680, 1050], 126);
+    assert!(x.iter().enumerate().all(|(k, p)| *p == (k, 0)) && y.iter().enumerate().all(|(k, p)| *p == (k, 0)));
+    for (size, menu) in [([1920, 1080], 127), ([800, 600], 90)] {
+        let (x, y) = picture_places([1680, 1050], size, menu);
+        assert_eq!((x.len(), y.len()), (size[0] as usize, size[1] as usize));
+        assert!(x[menu as usize - 1].0 <= 125 && x[menu as usize].0 >= 125, "the strip ends where the menu does");
+        let across = (x.last().unwrap().0 - x[menu as usize].0) as f64 / (size[0] - menu) as f64;
+        let down = (y.last().unwrap().0 - y[0].0) as f64 / size[1] as f64;
+        assert!((across / down - 1.0).abs() < 0.01 && x.last().unwrap().0 < 1680 && y.last().unwrap().0 < 1050);
+        assert!(y[0].0 <= 1049 - y.last().unwrap().0, "more off the foot than the top");
+    }
 }
 
 /// `gui_restore_screen_image(x, y, image)` (0x5e3fd0).
@@ -1361,17 +1526,34 @@ pub(crate) unsafe fn display_coords_scaled() -> bool {
     (0x55f997 as *const u8).read() != 0x8b
 }
 
+/// The areas and widgets being added come from the host of a network game: it already scaled them to the screen (and
+/// chose their fonts), so they are taken as they are.
+pub(crate) static FROM_HOST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(crate) fn from_host() -> bool {
+    FROM_HOST.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Whether the big layout is the 1680 × 1050 one: the screen width as the exe keeps it (set at the start).
+pub(crate) fn is_1680() -> bool {
+    unsafe { (0x5d79f3 as *const i32).read_unaligned() == 1680 }
+}
+
 /// An x of the 800 × 600 layout on the 1920 × 1080 screen, as the 1080 exe's stub at 0x601e4c does it: up to 90 ×
 /// 350/256, past it (x − 90) × 650/256 + 127 (in 1/256: + 0x7f00), arithmetic shift.
 /// Original: the stub at 0x601e4c of cm0102-1080.exe (resolucao.py).
 pub(crate) fn scale_x_1080(x: i32) -> i32 {
+    if is_1680() {
+        // the menu's strip is 126 wide, as in the wide pictures
+        return if x <= 0x5a { x.wrapping_mul(0x15d) >> 8 } else { (x - 0x5a).wrapping_mul(0x233).wrapping_add(0x7e00) >> 8 };
+    }
     if x <= 0x5a { x.wrapping_mul(0x15e) >> 8 } else { (x - 0x5a).wrapping_mul(0x28a).wrapping_add(0x7f00) >> 8 }
 }
 
 /// A y of the 800 × 600 layout on the 1920 × 1080 screen: y × 460/256, arithmetic shift.
 /// Original: the stub at 0x601e78 of cm0102-1080.exe (resolucao.py).
 pub(crate) fn scale_y_1080(y: i32) -> i32 {
-    y.wrapping_mul(0x1cc) >> 8
+    y.wrapping_mul(if is_1680() { 0x1bf } else { 0x1cc }) >> 8
 }
 
 /// The four coordinates x1, y1, x2, y2 scaled (`scale_x_1080`, `scale_y_1080`), as the 1080 exe's stub at 0x601e98
@@ -1384,7 +1566,9 @@ pub(crate) fn scale_rect_1080(r: [u32; 4]) -> [u32; 4] {
 pub(crate) unsafe fn display_add_item_fields(d: usize, f: DisplayItemFields) -> i16 {
     type GuioInit = unsafe extern "thiscall" fn(usize, usize, usize, u32, u32, u32, u32, u32, u32, u32, u32, u32, u32, u32, u32, u32, u32, u32, u32, u32, u32, u32);
     let count = read_i16(d + display_list::ITEM_COUNT);
-    if count >= 0x4af {
+    // The last 12 places are for the buttons at the foot (Back, Next, Cancel, Ok): a long list does not push them out.
+    let y = if f[2] != 0 || f[17] as i16 == -1 { f[2] as i32 } else { read_i32(display_area_at(d, f[17] as i16) + 4) };
+    if count >= if super::look::is_bottom_bar(y) { 0x4af } else { 0x4af - 12 } {
         write_u32(d + display_list::OVERFLOW, 1);
         return -1;
     }
@@ -1401,6 +1585,7 @@ pub(crate) unsafe fn display_add_item_fields(d: usize, f: DisplayItemFields) -> 
         display_method1(0x403200, display_area_at(d, area), index as u16 as u32);
         return read_i16(d + display_list::ITEM_COUNT) - 1;
     }
+    super::look::look_lone_button(item);
     if index != -1 {
         let n = read_i16(d + display_list::ITEM_ORDER_COUNT);
         if n >= 0x4b0 {
@@ -1444,6 +1629,7 @@ pub(crate) unsafe fn display_hit_widget(item: usize, k: i16, result: &mut i16) {
     }
     if inside && (read_u32(item + display_item::ID) != 0 || read_i16(item + guio::POPUP_AREA_INDEX) != -1) {
         write_u32(DISPLAY_CURSOR_MODE, 2);
+        hover::hover_on(item);
     }
 }
 
@@ -2008,7 +2194,7 @@ pub(crate) unsafe extern "thiscall" fn compare_display_reset(d: usize, release: 
 pub(crate) unsafe extern "thiscall" fn display_add_area(d: usize, x1: u32, y1: u32, x2: u32, y2: u32, columns: u32, column_weights: usize,
     rows: u32, row_weights: usize, marks: u32, colour: u32, owner: u32) -> i16 {
     covered!("tel37_3 add an area");
-    let [x1, y1, x2, y2] = if display_coords_scaled() { scale_rect_1080([x1, y1, x2, y2]) } else { [x1, y1, x2, y2] };
+    let [x1, y1, x2, y2] = if display_coords_scaled() && !from_host() { scale_rect_1080([x1, y1, x2, y2]) } else { [x1, y1, x2, y2] };
     for v in [x1, y1, x2, y2] {
         display_packet_put(v, 2, 0x86);
     }
@@ -2117,8 +2303,12 @@ pub(crate) unsafe extern "thiscall" fn display_process_command_packet(d: usize, 
     let command = fr.u8(frame::COMMAND) as i8;
     let result = match command {
         0 => command_new_screen(d, session, player, &mut r, &mut fr),
-        1 => command_add_areas(d, session, player, &mut r, &mut fr),
-        2 => command_add_items(d, session, player, &mut r, &mut fr),
+        1 | 2 => {
+            FROM_HOST.store(true, std::sync::atomic::Ordering::Relaxed);
+            let r = if command as u8 == SECTION_WIDGETS { command_add_items(d, session, player, &mut r, &mut fr) } else { command_add_areas(d, session, player, &mut r, &mut fr) };
+            FROM_HOST.store(false, std::sync::atomic::Ordering::Relaxed);
+            r
+        }
         3 => {
             if read_u32(d + display_list::KEEPALIVE_SENT) == 0 {
                 write_u32(d + display_life::DWORD_551, 1);

@@ -51,7 +51,9 @@ pub(crate) unsafe extern "thiscall" fn fill_fixture_squads(this: usize, fixture:
     let filled = |club: Club| (0..50).filter(|&i| club.squad(i) != 0).count() as u8;
     if filled(home) < vf::MIN_SQUAD_AFTER_TOP_UP || filled(away) < vf::MIN_SQUAD_AFTER_TOP_UP {
         covered!("mwg_1 short squad after the top-up");
-        show_error_at(vf::VIRTUAL_STAFF_CPP, 0xc3);
+        if !on(Opt::NoSquadErrorBoxes) {
+            show_error_at(vf::VIRTUAL_STAFF_CPP, 0xc3);
+        }
         exe::virtual_staff_release_fixture(this, fixture);
         exe::virtual_staff_fill_fixture_squads(this, fixture, slot as i32, 1);
     }
@@ -340,7 +342,10 @@ pub(crate) unsafe extern "thiscall" fn top_up_club_squad(this: usize, club: usiz
     let (mut max_main, mut max_b, mut min_eligible) = (0xffu8, 0xffu8, 0xffu8);
     let mut target: u8;
     if exe::database_is_national_team(c) != 0 {
-        if exe::human_manager_is_human_club(c, 1, 1, 0, 0) != 0 {
+        let (nations, total) = (read_i32(G_NATION_COUNT), read_i32(G_CLUB_COUNT));
+        let id = read_i32(club);
+        let senior = id >= total - 2 * nations && id < total - nations;
+        if !(on(Opt::ManageAnyTeam) && senior) && exe::human_manager_is_human_club(c, 1, 1, 0, 0) != 0 {
             return;
         }
         max_main = squad_size(national_teams, club, 0);
@@ -610,6 +615,9 @@ pub(crate) unsafe extern "thiscall" fn create_virtual_player(_this: usize, club:
     if reserve != 0 {
         ability = ability.wrapping_add(-30 - scaled_crt_rand(41));
     }
+    if on(Opt::GreyPlayersFit) {
+        ability = crate::tweaks::cinzentos::ca_do_cinzento(club, 0, 0, ability);
+    }
     p.set_current_ability(ability as i16);
     p.set_potential_ability(ability as i16);
     write_u32(p.addr(), player_id);
@@ -620,6 +628,9 @@ pub(crate) unsafe extern "thiscall" fn create_virtual_player(_this: usize, club:
     write_u8(p.addr() + 4, number);
     if let Some(i) = (0..50).find(|&i| c.squad(i) == 0) {
         c.set_squad(i, s.addr());
+    }
+    if on(Opt::GreyPlayersFit) || on(Opt::GreySigning) {
+        crate::tweaks::efetivar::cinzento(club, group as usize, staff_id as usize, player_id as usize);
     }
 }
 

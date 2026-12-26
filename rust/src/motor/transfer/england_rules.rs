@@ -104,7 +104,7 @@ pub(crate) unsafe extern "thiscall" fn england_rules_can_loan_player(this: usize
     let c2 = game_get_contract_and_store(player);
     let owner = Club(if c2 != 0 { england_rules_club_of_contract(Contract(c2)) } else { 0 });
     let comp = club.division().addr();
-    if comp == owner.division().addr() && comp != 0 && read_usize(comp) == read_usize(KEY_CLUB_COMP_ENGLISH_PREMIER_DIVISION) {
+    if comp == owner.division().addr() && comp != 0 && read_usize(comp) == read_usize(KEY_CLUB_COMP_ENGLISH_PREMIER_DIVISION) && !on(Opt::TopDivisionLoans) {
         covered!("cqe_5 same division");
         if msg != 0 {
             let id = read_usize(KEY_CLUB_COMP_ENGLISH_PREMIER_DIVISION);
@@ -117,7 +117,7 @@ pub(crate) unsafe extern "thiscall" fn england_rules_can_loan_player(this: usize
         }
         return 0;
     }
-    if read_u8(season_loans_entry(club)) as i8 >= 5 {
+    if read_u8(season_loans_entry(club)) as i8 >= if on(Opt::TopDivisionLoans) { 9 } else { 5 } {
         // cqe5: cinco na temporada
         covered!("cqe_5 five in the season");
         if msg != 0 {
@@ -267,7 +267,7 @@ pub(crate) unsafe extern "thiscall" fn england_rules_get_loan_period(this: usize
     // 0x549f70: push -1; push 0x7ce; push 5; push 0x13; lea ecx, local -> thiscall, ret 0x10
     let mut d = [0u8; 8];
     exe::date_date_549f70((d.as_mut_ptr() as usize) as usize as *mut [u16; 4], (0x13) as i32 as u32, (5) as i32 as u32, 0x7ce, (-1) as i32 as u32);
-    if read_i16(G_CURRENT_DATE) > read_i16(d.as_ptr() as usize) && ((player.age() as u8) as i8) < 0x18 { // cqe6: abaixo de 24 anos
+    if on(Opt::LoansToSeasonEnd) || read_i16(G_CURRENT_DATE) > read_i16(d.as_ptr() as usize) && ((player.age() as u8) as i8) < 0x18 { // cqe6: abaixo de 24 anos
         covered!("cqe_6 england youth period");
         // 0x8e8bd0: the same 7 arguments pushed again; mov ecx, esi (this) -> thiscall, ret 0x1c
         exe::transfer_rules_get_loan_period(this, club, a2, start_month, start_year, end_month, end_year, player);
@@ -297,7 +297,9 @@ pub(crate) unsafe extern "thiscall" fn england_rules_get_loan_period(this: usize
 /// Original: `ENGLAND_RULES::fill_squad_restrictions` (0x579c50, england_rules.cpp, thiscall, ret 8).
 pub(crate) unsafe extern "thiscall" fn england_rules_fill_squad_restrictions(_this: usize, _fixture: usize, out: usize) {
     covered!("sx21_5 england squad limits");
-    fill_squad_restrictions_with(out, &[(5, 3)]); // sx21_5: three non-EU players
+    // sx21_5: three non-EU players; without the limit the 3 lands in slot 1, as CM Patcher does
+    let slot = if on(Opt::NoEnglishForeignLimit) { 1 } else { 5 };
+    fill_squad_restrictions_with(out, &[(slot, 3)]);
 }
 
 /// Comparer for `england_rules_fill_squad_restrictions`.

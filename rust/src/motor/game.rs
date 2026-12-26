@@ -674,8 +674,8 @@ pub(crate) unsafe extern "C" fn game_season_update_pass() {
     }
     let mut tomorrow = [0u16; 4];
     let mut weight = 0i32;
-    for k in 0..35usize {
-        let day = read_u16(G_LEAGUE_TABLE + k * 72 + key_nation_record::SEASON_END_DAY) as i32;
+    for k in 0..0x23 {
+        let day = read_u16(0xb63d60 + k * 72 + key_nation_record::SEASON_END_DAY) as i32;
         if read_i16(G_CURRENT_DATE) as i32 == day {
             weight += 2;
         } else if read_i16(exe::date_add_days(G_CURRENT_DATE, tomorrow.as_mut_ptr() as usize, 1)) as i32 == day {
@@ -689,8 +689,8 @@ pub(crate) unsafe extern "C" fn game_season_update_pass() {
         sprintf(text.as_mut_ptr(), season_pass::TEXT_UPDATING_GAME_DATA);
         exe::screenmanager_send_network_status_message(G_SCREEN_MANAGER, text.as_ptr() as usize, step, weight as u32, -1);
     }
-    for k in 0..35usize {
-        let e = G_LEAGUE_TABLE + k * 72;
+    for k in 0..0x23 {
+        let e = 0xb63d60 + k * 72;
         let day = read_u16(e + key_nation_record::SEASON_END_DAY) as i32;
         if read_i16(G_CURRENT_DATE) as i32 != day {
             if read_i16(exe::date_add_days(G_CURRENT_DATE, tomorrow.as_mut_ptr() as usize, 1)) as i32 == day {
@@ -754,7 +754,11 @@ pub(crate) unsafe fn season_pass_day_before(e: usize, text: &[u8; 0xb8], step: &
     by_entry(season_pass::FN_PLAYER_STATS_END_SEASON, read_usize(G_PLAYER_STATS)); // nma2: player stats
     *step += 1;
     season_pass_progress(text, *step, weight);
-    by_entry(season_pass::FN_FINANCE_END_SEASON, read_usize(G_FINANCE_TABLE)); // nma2: finances
+    if on(Opt::YouthIntake) {
+        crate::tweaks::fornada::fim_da_temporada(read_usize(G_FINANCE_TABLE), e);
+    } else {
+        by_entry(season_pass::FN_FINANCE_END_SEASON, read_usize(G_FINANCE_TABLE)); // nma2: finances
+    }
     *step += 1;
     season_pass_progress(text, *step, weight);
     by_entry(season_pass::FN_STAFF_RECORDS_END_SEASON, read_usize(G_STAFF_RECORDS)); // nma2: staff records
@@ -785,12 +789,57 @@ pub(crate) unsafe fn season_pass_move_dates(e: usize, nation: usize) {
     exe::date_operator_3d(e + key_nation_record::END_DATE, c2.as_mut_ptr() as usize, p2);
 }
 
+/// A club's short name, for the log.
+unsafe fn club_short_text(club: usize) -> String {
+    if club == 0 {
+        return "-".into();
+    }
+    String::from_utf8_lossy(core::ffi::CStr::from_ptr((club + 0x38) as *const _).to_bytes()).into_owned()
+}
+
+/// Log: a competition the season pass passes over because it (or a lower one in its chain) is not complete, with its
+/// matches without a score.
+unsafe fn log_unfinished_comp(comp: usize) {
+    if read_i32(comp + league::UPPER_DIVISION_ID) > -1 {
+        return; // only the top of a chain restarts
+    }
+    let (day, year) = (read_i16(G_CURRENT_DATE) as i32, read_i16(G_CURRENT_DATE_YEAR) as i32);
+    let mut c = comp;
+    while c != 0 {
+        let l = League(c);
+        let id = read_i32(read_usize(c + 4));
+        let rows = if l.comp_type() == 2 && l.table() != 0 { l.club_count().max(0) as usize } else { 0 };
+        let short: Vec<String> = (0..rows)
+            .map(|i| l.table() + i * league_table_row::SIZE)
+            .filter(|&r| (read_u8(r + league_table_row::PLAYED) as i16) != l.games_per_club())
+            .map(|r| format!("{} {}", club_short_text(read_usize(r)), read_u8(r + league_table_row::PLAYED)))
+            .collect();
+        let name = |f: &[u8; 0x4f], at: usize| match i32::from_le_bytes([f[at], f[at + 1], f[at + 2], f[at + 3]]) {
+            i if i < 0 => "-".into(),
+            i => club_short_text(fix_man_club_by_index(i as usize).addr()),
+        };
+        let open: Vec<String> = cmui::form::comp_fixtures(id, (day, year - 1), (day, year + 1))
+            .iter()
+            .filter(|f| f[0x43] > 40 || f[0x44] > 40)
+            .take(12)
+            .map(|f| format!("{}-{} {} v {} score {:x}:{:x} stage {} round {}", i16::from_le_bytes([f[0x28], f[0x29]]), i16::from_le_bytes([f[0x2a], f[0x2b]]), name(f, 0xc), name(f, 0x10), f[0x43], f[0x44], f[0x42], f[0x34]))
+            .collect();
+        crate::registro::linha(&format!(
+            "season change {year}-{day}: {} ({id}) type {} complete {} stage {} of {}, clubs {}, games {}, active {} stopped {} tiebreaks {}, short: {short:?}, open: {open:?}",
+            String::from_utf8_lossy(&cmui::form::comp_name(id)), l.comp_type(), l.complete(), l.current_stage(), l.stage_count(), l.club_count(), l.games_per_club(), l.active(), l.stopped(), l.tiebreak_matches()
+        ));
+        let next = read_i32(c + league::LOWER_DIVISION_ID);
+        c = if next < 0 { 0 } else { read_usize(read_usize(G_COMP_OBJECT_TABLE) + next as usize * 4) };
+    }
+}
+
 /// Restarts one of the entry's competitions on its update day, when all its stages are complete and it does not skip
 /// the reset: the average attendance of every stage of a league division, the competition's `START_NEW_SEASON`, the
 /// discipline's new season for it and, once a day, a new SimulatedStats.
 pub(crate) unsafe fn season_pass_restart_comp(comp: usize) {
     let complete: unsafe extern "thiscall" fn(usize) -> u8 = core::mem::transmute(read_usize(read_usize(comp) + season_pass::VT_ALL_STAGES_COMPLETE));
     if complete(comp) == 0 {
+        log_unfinished_comp(comp);
         return;
     }
     let skip: unsafe extern "thiscall" fn(usize) -> u32 = core::mem::transmute(read_usize(read_usize(comp) + season_pass::VT_SKIP_SEASON_RESET));
@@ -802,7 +851,11 @@ pub(crate) unsafe fn season_pass_restart_comp(comp: usize) {
         let attendance: unsafe extern "C" fn(usize) = core::mem::transmute(season_pass::FN_UPDATE_AVERAGE_ATTENDANCE);
         let mut stage = comp;
         loop {
-            attendance(stage);
+            if on(Opt::RealAttendance) {
+                crate::tweaks::publico::media(stage);
+            } else {
+                attendance(stage);
+            }
             let next = read_i32(stage + league::LOWER_DIVISION_ID);
             if next == -1 {
                 break;
@@ -4931,6 +4984,8 @@ pub(crate) unsafe extern "C" fn game_init_from_command_line(command_line: usize)
 ///   status screen (`setup_open_manager_status_screen`); `*next` the game date plus a week and the screen loop, 1.
 /// Original: `game_run_human_turn` (0x5cde40, game.cpp, cdecl).
 pub(crate) unsafe extern "C" fn game_run_human_turn(next: usize) -> u32 {
+    challenge::tick();
+    own_news::tick();
     if exe::count_human_managers(0) == 0 && read_u32(game_start_fns::G_TURN_WITHOUT_HUMANS) != 0 {
         let screen: unsafe extern "C" fn() = core::mem::transmute(FN_OPEN_JOB_INFORMATION_SCREEN); // open_job_information_screen
         screen();
@@ -5592,7 +5647,11 @@ pub(crate) unsafe fn game_day_world_slice() {
     crate::timed!("day: finances", core::mem::transmute::<usize, unsafe extern "thiscall" fn(usize, usize)>(0x59b9c0)(read_usize(G_FINANCE_TABLE), today));
     let regen = read_usize(G_PLAYER_REGEN);
     crate::timed!("day: retirements", core::mem::transmute::<usize, unsafe extern "thiscall" fn(usize)>(0x7a59e0)(regen));
-    crate::timed!("day: regen queue", core::mem::transmute::<usize, unsafe extern "thiscall" fn(usize)>(0x7a65d0)(regen));
+    crate::timed!("day: regen queue", if on(Opt::YouthIntake) {
+        crate::tweaks::fornada::fila_do_dia(regen)
+    } else {
+        core::mem::transmute::<usize, unsafe extern "thiscall" fn(usize)>(0x7a65d0)(regen)
+    });
     crate::timed!("day: training", core::mem::transmute::<usize, unsafe extern "thiscall" fn(usize, *const i16) -> i32>(0x8b1730)(read_usize(G_TRAINING_MANAGER), today as *const i16));
     if core::mem::transmute::<usize, unsafe extern "C" fn(u32) -> u32>(0x5d6250)(read_u16(today) as u32) as u8 != 0 {
         crate::timed!("day: new retirements", core::mem::transmute::<usize, unsafe extern "thiscall" fn(usize)>(0x7a5790)(read_usize(G_PLAYER_REGEN)));

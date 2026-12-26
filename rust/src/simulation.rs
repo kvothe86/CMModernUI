@@ -31,7 +31,7 @@ fn date_from_env(name: &str) -> Option<(u16, u16)> {
 }
 
 /// Target (year, day of the year from 0) read from CM_PARAR_EM.
-fn target_date() -> Option<(u16, u16)> {
+pub fn target_date() -> Option<(u16, u16)> {
     static TARGET: OnceLock<Option<(u16, u16)>> = OnceLock::new();
     *TARGET.get_or_init(|| date_from_env("CM_PARAR_EM"))
 }
@@ -192,7 +192,8 @@ pub unsafe fn match_finished(engine: usize) {
     }
     // diagnosis: with dump_engine.txt in the game folder, each match's hash goes to engines.txt, and the memory of the
     // match whose number the file holds (if any) to engine.bin
-    if let Ok(t) = std::fs::read_to_string("dump_engine.txt") {
+    static DUMP: OnceLock<Option<String>> = OnceLock::new();
+    if let Some(t) = DUMP.get_or_init(|| std::fs::read_to_string("dump_engine.txt").ok()) {
         use std::io::Write;
         let n = MATCH_COUNT.load(Ordering::Relaxed);
         if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open("engines.txt") {
@@ -257,6 +258,26 @@ pub fn add_draws(n: u64) {
     DRAWS.fetch_add(n, Ordering::Relaxed);
 }
 
+/// The return addresses inside the exe that stand on this thread's stack, the nearest first.
+unsafe fn exe_calls_on_stack() -> String {
+    let top: usize;
+    core::arch::asm!("mov {}, fs:[4]", out(reg) top, options(nostack, readonly));
+    let mut at = &top as *const usize as usize;
+    let mut out = String::new();
+    while at < top && out.len() < 2600 {
+        let v = *(at as *const usize);
+        if (0x401005..0x95c000).contains(&v) && (*((v - 5) as *const u8) == 0xe8 || *((v - 2) as *const u8) == 0xff) {
+            out.push_str(&format!("{:x} ", v));
+        }
+        if v == crate::detours::RETURN_TO as usize && !out.contains('[') {
+            // the first one's stack as it is: a caller in a DLL does not count as an exe address
+            out.push_str(&format!("{:x?} ", core::slice::from_raw_parts((at + 4) as *const usize, 160)));
+        }
+        at += 4;
+    }
+    out
+}
+
 pub unsafe fn record_draw(requested: i32, pointer: u32, offset: i32, rand: u32) {
     let n = DRAWS.fetch_add(1, Ordering::Relaxed);
     let Some((year, day)) = target_date() else { return };
@@ -280,6 +301,12 @@ pub unsafe fn record_draw(requested: i32, pointer: u32, offset: i32, rand: u32) 
             std::env::current_exe().map(|p| p.with_file_name("foto.txt").exists()).unwrap_or(false)
         });
         if (a, d) == (ra, rd) && !photo_only {
+            // CM_KETEN=ADDRESS (hex): in front of the draws asked for there also the calls that led to them
+            static CHAIN: OnceLock<u32> = OnceLock::new();
+            let chain = *CHAIN.get_or_init(|| std::env::var("CM_KETEN").ok().and_then(|v| u32::from_str_radix(v.trim_start_matches("0x"), 16).ok()).unwrap_or(0));
+            if chain != 0 && crate::detours::RETURN_TO as u32 == chain {
+                write_trace(&format!("chain {}", exe_calls_on_stack()));
+            }
             write_trace(&format!("{} n={} caller={:#x} pointer={:#x} offset={:#x} rand={:#x}", n, requested, { crate::detours::RETURN_TO }, pointer, offset, rand));
         } else if (a, d) > (ra, rd) {
             close_trace();
@@ -337,7 +364,7 @@ pub unsafe fn record_draw(requested: i32, pointer: u32, offset: i32, rand: u32) 
 // ---------- fixed clock ----------
 
 /// Instant returned by the game's time() during the simulation (9/9/2001 01:46:40 UTC).
-const FIXED_CLOCK: u32 = 1_000_000_000;
+pub const FIXED_CLOCK: u32 = 1_000_000_000;
 
 // 0x946ebb: push ebp; mov ebp, esp; sub esp, 0xcc
 const PROLOGUE_TIME: crate::detours::Prologue =
@@ -437,8 +464,14 @@ unsafe extern "C" fn fixed_disk(_drive: usize) -> i32 {
 }
 
 /// Drives seen by the 33 CD checks: only C:\ (pen drives and the like change nothing).
+/// The DLL form keeps the exe's own CD check ("<drive>cm0102.exe" on a CD drive): the test folder is that drive.
+unsafe extern "system" fn cd_drive(_root: *const u8) -> u32 {
+    5 // DRIVE_CDROM
+}
+
 unsafe extern "system" fn fixed_drives(size: u32, buf: *mut u8) -> u32 {
-    let s = b"C:\\\0\0";
+    let own = std::env::current_exe().map(|p| p.with_file_name("").to_string_lossy().into_owned() + "\0\0").unwrap_or_default();
+    let s = if crate::standalone::active() { &b"C:\\\0\0"[..] } else { own.as_bytes() };
     if (size as usize) < s.len() {
         return s.len() as u32;
     }
@@ -480,6 +513,9 @@ unsafe extern "C" fn traced_qsort(base: *mut u8, n: usize, width: usize, cmp: us
     f(base, n, width, cmp);
     if on_day {
         write_trace(&format!("qsort cmp={:#x} n={} width={} input={:016x} output={:016x}", cmp, n, width, before, hash_array(base, n * width)));
+        if n * width <= 1000 {
+            write_trace(&format!("{:02x?}", core::slice::from_raw_parts(base, n * width))); // small ones whole: which field differs
+        }
     }
 }
 
@@ -558,7 +594,19 @@ unsafe fn isolate_imports() {
 /// crash; this way the address is always at hand. Only the first 8 (handled exceptions also pass here).
 pub unsafe extern "system" fn record_exception(info: *const [usize; 2]) -> i32 {
     static SEEN: AtomicU64 = AtomicU64::new(0);
-    if SEEN.fetch_add(1, Ordering::Relaxed) < 8 {
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    // (the same place in a row counts once: Windows' own handled ones at the start come by the dozen)
+    let place = *(((*info)[0] + 12) as *const u32) as u64;
+    // (a C++ throw, and tries of a pointer inside kernel32's IsBadReadPtr, are all handled: they used up the
+    // 40, and the crash itself was not in the log)
+    static KERNEL32: std::sync::OnceLock<(usize, usize)> = std::sync::OnceLock::new();
+    let kernel32 = *KERNEL32.get_or_init(|| {
+        let base = crate::win::GetModuleHandleW([107u16, 101, 114, 110, 101, 108, 51, 50, 0].as_ptr()) as usize; // "kernel32"
+        // (the size of the image in its PE header)
+        (base, if base == 0 { 0 } else { *((base + *((base + 0x3c) as *const u32) as usize + 0x50) as *const u32) as usize })
+    });
+    let handled = *((*info)[0] as *const u32) == 0xe06d7363 || (place as usize).wrapping_sub(kernel32.0) < kernel32.1;
+    if !handled && LAST.swap(place, Ordering::Relaxed) != place && SEEN.fetch_add(1, Ordering::Relaxed) < 40 {
         let (reg, ctx) = ((*info)[0], (*info)[1]);
         let code = *(reg as *const u32);
         let address = *((reg + 12) as *const usize);
@@ -667,6 +715,9 @@ pub unsafe fn install() {
         }
         crate::detours::hook("free disk (fixed in the simulation)", &PROLOGUE_DISK, fixed_disk as *const () as usize);
         crate::iat_hooks::replace_import("KERNEL32.dll", "GetLogicalDriveStringsA", fixed_drives as *const () as usize);
+        if !crate::standalone::active() {
+            crate::iat_hooks::replace_import("KERNEL32.dll", "GetDriveTypeA", cd_drive as *const () as usize);
+        }
         crate::detours::hook("total RAM (fixed in the simulation)", &PROLOGUE_RAM_TOTAL, fixed_memory as *const () as usize);
         crate::detours::hook("free RAM (fixed in the simulation)", &PROLOGUE_RAM_FREE, fixed_memory as *const () as usize);
         if let Some(t) = crate::detours::hook("rand (watched in the simulation)", &PROLOGUE_RAND, observed_rand as *const () as usize) {

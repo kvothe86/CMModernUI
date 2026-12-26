@@ -798,7 +798,7 @@ pub(crate) unsafe extern "thiscall" fn discipline_new_season(this: usize, id: *c
 /// the day of each of the 43 discipline rules (virtual method 1)
 /// Original: `discipline_daily_update` (0x556240, discipline.cpp, thiscall).
 pub(crate) unsafe extern "thiscall" fn discipline_daily_update(this: usize, today: usize) {
-    for k in 0..43usize {
+    for k in 0..43 {
         let rules = read_usize(read_usize(this) + 4 * k);
         if rules != 0 {
             let metodo: unsafe extern "thiscall" fn(usize, usize) = core::mem::transmute(read_usize(read_usize(rules) + ruling_body_vtable::DAILY_UPDATE));

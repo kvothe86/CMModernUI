@@ -727,7 +727,9 @@ pub(crate) unsafe extern "thiscall" fn report_poor_fitness(this: usize, player: 
     reg[4..8].copy_from_slice(&read_u32(club).to_le_bytes());
     let mut temporary = [0u8; 8];
     exe::date_operator_3d(reg.as_mut_ptr() as usize + 8, temporary.as_mut_ptr() as usize, G_CURRENT_DATE);
-    // simplification: byte +0x10 of the record is stack leftover in the original; the copy writes 0 (nobody reads it)
+    // byte +0x10 (REPEAT_CASE) is stack leftover in the original, nearly always nonzero (8 of 9 in a career), and
+    // awol_daily_update reads it: with 0 every case became a new one and cost professionalism far too often
+    reg[0x10] = 1;
     exe::llist_add_tail(read_usize(this + 8), reg.as_ptr() as usize, 0x11);
     if club_has_human_manager(club) {
         let mut coach;

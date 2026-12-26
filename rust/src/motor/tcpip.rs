@@ -316,6 +316,7 @@ pub(crate) unsafe extern "thiscall" fn tcpip_connect_to_host(this: usize, port: 
     host[..2].copy_from_slice(&AF_INET.to_le_bytes());
     host[2..4].copy_from_slice(&(port as u16).to_be_bytes());
     host[4..8].copy_from_slice(&read_u32(address + 4).to_le_bytes());
+    crate::net_play::connecting(s, [host[4], host[5], host[6], host[7]]);
     if ws_connect(s, host.as_ptr() as usize, 16) == -1 {
         ws_closesocket(slot as u32);
         write_u32(at, INVALID_SOCKET);
@@ -362,6 +363,7 @@ pub(crate) unsafe extern "thiscall" fn tcpip_accept_connection(this: usize) -> u
         if j < count { // tel47_2: a free slot found
             covered!("tel47_2 connection accepted");
             write_u32(tcpip_connection_at(this, free), s);
+            crate::net_play::accepted(s);
             return free as u16;
         }
         ws_closesocket(s);
@@ -386,12 +388,21 @@ pub(crate) unsafe extern "thiscall" fn tcpip_send_to_connection(this: usize, slo
         return -1;
     }
     covered!("tel47_2 data sent");
+    let whole = crate::net_play::send_all(read_u32(tcpip_connection_at(this, slot)), core::slice::from_raw_parts(data as *const u8, length as usize));
+    if let Some(sent) = whole {
+        if !sent {
+            tcpip_close_slot(this, slot);
+        }
+        return if sent { length } else { -2 };
+    }
+    let start = std::time::Instant::now();
     loop {
         let r = ws_send(read_u32(tcpip_connection_at(this, slot)), data, length);
         if r != -1 {
             return r;
         }
-        if ws_wsa_get_last_error() != WSAEWOULDBLOCK {
+        // (a minute without taking anything: he is gone, his manager goes on holiday and he can join again)
+        if ws_wsa_get_last_error() != WSAEWOULDBLOCK || start.elapsed().as_secs() >= 60 {
             tcpip_close_slot(this, slot);
             return -2;
         }
@@ -412,8 +423,12 @@ pub(crate) unsafe extern "thiscall" fn tcpip_receive_from_connection(this: usize
     if s == INVALID_SOCKET || buffer == 0 || length <= 0 {
         return -1;
     }
-    let r = ws_recv(s, buffer, length);
-    if r == -1 && ws_wsa_get_last_error() == WSAEWOULDBLOCK {
+    let unpacked = crate::net_play::receive(s, buffer as *mut u8, length as usize);
+    if unpacked == Some(0) {
+        return 0;
+    }
+    let r = unpacked.unwrap_or_else(|| ws_recv(s, buffer, length));
+    if unpacked.is_none() && r == -1 && ws_wsa_get_last_error() == WSAEWOULDBLOCK {
         return 0;
     }
     if r == -1 || r == 0 {
@@ -521,6 +536,17 @@ pub(crate) unsafe extern "thiscall" fn tcpip_receive_datagram(this: usize, buffe
 pub(crate) unsafe extern "thiscall" fn tcpip_scan_adapter_addresses(_this: usize, out: usize, count: *mut i16) {
     covered!("tel47_2 adapters scanned");
     *count = 0;
+    if let Some(own) = crate::net_play::own_addresses() {
+        for (k, a) in own.iter().take(20).enumerate() {
+            let entry = out + k * tcpip_object::ADAPTER_SIZE;
+            for (at, address) in [(entry, a.octets()), (entry + tcpip_object::ADAPTER_BROADCAST, [0xff; 4])] {
+                write_u32(at, AF_INET as u32); // family, port 0
+                write_u32(at + 4, u32::from_le_bytes(address));
+            }
+            *count += 1;
+        }
+        return;
+    }
     let report = tcpip_write_adapter_report();
     let file = exe::crt_fopen(NET_OUT_FILE, READ_MODE);
     if file == 0 {
@@ -722,6 +748,9 @@ pub(crate) unsafe fn tcpip_tune_stream_socket(s: u32, option: &mut u32) {
     ws_setsockopt(s, SO_KEEPALIVE, option as *mut u32 as usize);
     ws_setsockopt(s, SO_DEBUG, option as *mut u32 as usize);
     *option = TCPIP_SOCKET_BUFFER;
+    if crate::options::on(crate::options::Opt::NetworkFast) {
+        return; // a size set here switches off Windows' own tuning: ~15 KB per round trip
+    }
     ws_setsockopt(s, SO_SNDBUF, option as *mut u32 as usize);
     ws_setsockopt(s, SO_RCVBUF, option as *mut u32 as usize);
 }

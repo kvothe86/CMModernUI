@@ -6,7 +6,9 @@
 
 pub mod apresentacao;
 pub mod conteiner;
+pub mod fina;
 pub mod ganchos;
+pub mod hd;
 pub mod reducao;
 pub mod registro;
 pub mod video;

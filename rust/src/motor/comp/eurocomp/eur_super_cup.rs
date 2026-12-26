@@ -80,7 +80,11 @@ pub(crate) unsafe fn init_c1_super_cup_list(this: usize) -> (i32, i32) {
 /// Monaco [inference]), category 8, tie-break 0x83, no prizes
 /// Original: `EurSuperCup::create_round_table` (0x57a3c0, eur_super_cup.cpp, thiscall, ret 0x10).
 pub(crate) unsafe extern "thiscall" fn eur_super_cup_create_round_table(this: usize, stage: u32, rounds: *mut i16, extra: *mut i16, out: *mut i32) -> usize {
-    eng_cc_cup_create_single_stage_round_table(Cup(this), stage, rounds, extra, out, &EUROPEAN_SUPER_CUP_ROUNDS, 0x9c45f8, 0x98, "cqp_10 tabela da supercopa europeia")
+    let mut table = EUROPEAN_SUPER_CUP_ROUNDS;
+    if on(Opt::SuperCupNeutralGround) {
+        table[0].game.5 = 4;
+    }
+    eng_cc_cup_create_single_stage_round_table(Cup(this), stage, rounds, extra, out, &table, 0x9c45f8, 0x98, "cqp_10 tabela da supercopa europeia")
 }
 
 /// The season turnover of the European Super Cup: last season's tables freed, the season archived, the year moved on by

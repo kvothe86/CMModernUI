@@ -820,33 +820,40 @@ pub(crate) unsafe extern "thiscall" fn record_tactic_result(this: usize, game: u
         let l = tactic_stats_row(this, Club(c));
         exe::fill_match_record_from_fixture(game, c, pr);
         covered!("cpz_5 tactic row");
-        write_i16(l + 2, read_i16(l + 2).wrapping_add(1));
+        // the other matches played at once choose their formations by this table: a match adds to it after all of them,
+        // in task order (which of them had already ended was left to the threads' timing)
         let (pro, contra) = (reg[0x19] as i8, reg[0x1a] as i8);
-        if pro > contra {
-            write_i16(l + 4, read_i16(l + 4).wrapping_add(1));
-            write_i16(l + tactic_stats::POINTS, read_i16(l + tactic_stats::POINTS).wrapping_add(3)); // cpz5: a win is worth 3 points
-        } else if pro == contra {
-            write_i16(l + 6, read_i16(l + 6).wrapping_add(1));
-            write_i16(l + tactic_stats::POINTS, read_i16(l + tactic_stats::POINTS).wrapping_add(1));
-        } else {
-            write_i16(l + 8, read_i16(l + 8).wrapping_add(1));
-        }
-        write_i16(l + tactic_stats::GOALS_FOR, read_i16(l + tactic_stats::GOALS_FOR).wrapping_add(pro as i16)); // cpz5: the goals for
-        write_i16(l + tactic_stats::GOALS_AGAINST, read_i16(l + tactic_stats::GOALS_AGAINST).wrapping_add(contra as i16));
-        let a = at_least_one(read_i16(l + tactic_stats::GOALS_FOR));
-        let b = at_least_one(read_i16(l + tactic_stats::GOALS_AGAINST));
-        let c = at_least_one(read_i16(l + tactic_stats::POINTS));
-        let p = at_least_one(read_i16(l + 2));
-        let q = c / p;
-        let q2 = q * q;
-        let g = a / p;
-        let h = g * q2;
-        let r = p / b;
-        write_f64(l + tactic_stats::ALL_OUT_ATTACK_SCORE, r * h * g);
-        write_f64(l + tactic_stats::ATTACK_SCORE, r * g * q2 * q); // cpz5: the ratio of the normal stance
-        write_f64(l + tactic_stats::DEFENSIVE_SCORE, r * r * h);
+        crate::parallel::defer(Box::new(move || unsafe { add_tactic_result(l, pro, contra) }));
     }
     1
+}
+
+/// One match's goals for and against added to a row of the tactic statistics (see `record_tactic_result`).
+unsafe fn add_tactic_result(l: usize, pro: i8, contra: i8) {
+    write_i16(l + 2, read_i16(l + 2).wrapping_add(1));
+    if pro > contra {
+        write_i16(l + 4, read_i16(l + 4).wrapping_add(1));
+        write_i16(l + tactic_stats::POINTS, read_i16(l + tactic_stats::POINTS).wrapping_add(3)); // cpz5: a win is worth 3 points
+    } else if pro == contra {
+        write_i16(l + 6, read_i16(l + 6).wrapping_add(1));
+        write_i16(l + tactic_stats::POINTS, read_i16(l + tactic_stats::POINTS).wrapping_add(1));
+    } else {
+        write_i16(l + 8, read_i16(l + 8).wrapping_add(1));
+    }
+    write_i16(l + tactic_stats::GOALS_FOR, read_i16(l + tactic_stats::GOALS_FOR).wrapping_add(pro as i16)); // cpz5: the goals for
+    write_i16(l + tactic_stats::GOALS_AGAINST, read_i16(l + tactic_stats::GOALS_AGAINST).wrapping_add(contra as i16));
+    let a = at_least_one(read_i16(l + tactic_stats::GOALS_FOR));
+    let b = at_least_one(read_i16(l + tactic_stats::GOALS_AGAINST));
+    let c = at_least_one(read_i16(l + tactic_stats::POINTS));
+    let p = at_least_one(read_i16(l + 2));
+    let q = c / p;
+    let q2 = q * q;
+    let g = a / p;
+    let h = g * q2;
+    let r = p / b;
+    write_f64(l + tactic_stats::ALL_OUT_ATTACK_SCORE, r * h * g);
+    write_f64(l + tactic_stats::ATTACK_SCORE, r * g * q2 * q); // cpz5: the ratio of the normal stance
+    write_f64(l + tactic_stats::DEFENSIVE_SCORE, r * r * h);
 }
 
 /// Returns the captain stored (`tactics_row::CAPTAIN`) in the club and team row of the tactics table; no row, 0. Ret 8:

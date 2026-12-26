@@ -51,15 +51,29 @@ extern "system" {
 #[link(name = "user32")]
 extern "system" {
     fn MessageBoxA(hwnd: *mut c_void, text: *const u8, caption: *const u8, kind: u32) -> i32;
+    fn SetProcessDPIAware() -> i32;
+}
+
+/// The game counts in the monitor's own pixels, on every monitor: otherwise Windows stretches the finished picture where
+/// its scaling is 125% or more. Before any window; the first call is there since Windows 10 1703.
+unsafe fn real_pixels() {
+    let f = GetProcAddress(LoadLibraryA(c"user32.dll".as_ptr() as *const u8), c"SetProcessDpiAwarenessContext".as_ptr() as *const u8);
+    let per_monitor: Option<unsafe extern "system" fn(isize) -> i32> = core::mem::transmute(f);
+    if !per_monitor.is_some_and(|f| f(-4) != 0) {
+        SetProcessDPIAware();
+    }
 }
 
 fn main() {
+    ddraw::options::load();
     unsafe {
+        real_pixels();
         if let Err(e) = map_image() {
             fatal(&e);
         }
         AddVectoredExceptionHandler(1, on_exception);
         let (dlls, functions) = fill_imports();
+        ddraw::heap_check::install();
         linha(&format!("exe: original image mapped at {:#x}..{:#x} ({}); {} imports from {} DLLs", IMAGE_BASE, data::IMAGE_END,
             if mode_1080() { "1920 x 1080" } else { "800 x 600" }, functions, dlls));
         // the resources are the original's, at its address, through the directory entry montar_exe.py points there
@@ -106,6 +120,15 @@ unsafe fn map_image() -> Result<(), String> {
         for &(at, bytes) in data::TEXT_READS_1080.iter().chain(data::DATA_1080.iter()) {
             core::ptr::copy_nonoverlapping(bytes.as_ptr(), at as *mut u8, bytes.len());
         }
+        // 1680 x 1050: the same layout, with the other width and height wherever the screen size stands
+        if ddraw::options::on(ddraw::options::Opt::Resolution1680) {
+            for &(at, _) in data::TEXT_READS_1080 {
+                let v = core::ptr::read_unaligned(at as *const u32);
+                if let Some(k) = [1920, 1919, 1080, 1079].iter().position(|&x| x == v) {
+                    core::ptr::write_unaligned(at as *mut u32, [1680, 1679, 1050, 1049][k]);
+                }
+            }
+        }
     }
     // the import thunks: `jmp dword ptr [slot]`
     for &(at, slot) in data::IMPORT_THUNKS {
@@ -115,12 +138,10 @@ unsafe fn map_image() -> Result<(), String> {
     Ok(())
 }
 
-/// The 1920 x 1080 mode: chosen by the exe's own file name (with "1080" in it), like the two original exes.
-unsafe fn mode_1080() -> bool {
-    let mut name = [0u8; 260];
-    let n = GetModuleFileNameA(core::ptr::null_mut(), name.as_mut_ptr(), 260) as usize;
-    let file = name[..n].rsplit(|&c| c == b'\\').next().unwrap_or(&[]);
-    file.windows(4).any(|w| w == b"1080")
+/// The big layout (1920 x 1080, or 1680 x 1050 with its option), or 800 x 600: the game's option (read once, before the image is mapped).
+fn mode_1080() -> bool {
+    static MODE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *MODE.get_or_init(|| ddraw::options::on(ddraw::options::Opt::Resolution1080) || ddraw::options::on(ddraw::options::Opt::Resolution1680))
 }
 
 /// Step 4: the original's import table, filled as the Windows loader does. Returns (DLLs, functions).

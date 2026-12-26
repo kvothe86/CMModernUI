@@ -196,7 +196,9 @@ pub(crate) unsafe extern "C" fn file_dialog_build() {
     let info = get_screen_param(FILE_DIALOG_INFO);
     exe::background_set_random_picture();
     exe::screenmanager_add_screen_title(G_SCREEN_MANAGER, colour_2 as u32, colour_1 as u32, title);
+    crate::motor::menubar::SHORT_MENUS = count_files(directory, extension) > 300;
     exe::menubar_build(4, 0);
+    crate::motor::menubar::SHORT_MENUS = false;
     exe::screenmanager_add_screen_subtitle(G_SCREEN_MANAGER, subtitle, 0);
     let display = current_human_display();
     let area = tel26_add_area(display, [0x6e, 0x91, 0x30c, 0xa5, 2, directory_weights.as_ptr() as u32, 1, 0, 2, 0, u32::MAX]);
@@ -287,6 +289,20 @@ pub(crate) unsafe extern "C" fn file_dialog_build() {
     }
     comp_lang_format()(JOB_TEXT, 0x990f7c);
     tel26_area_button([buttons, ok_column, 0, 0x30, job_colour(JOB_COLOUR_317E), 0xc, 3, job_colour(JOB_COLOUR_3184), JOB_TEXT as u32, 4, 0]);
+}
+
+/// The files of `directory` with `extension`.
+unsafe fn count_files(directory: usize, extension: usize) -> u32 {
+    let (mut pattern, mut found, mut n) = ([0u8; 0x104], [0u8; 0x200], 0);
+    exe::crt_makepath(pattern.as_mut_ptr(), 0usize, directory, 0x989ad8usize, extension);
+    if exe::file_find_first(pattern.as_ptr() as usize, found.as_mut_ptr() as usize, 0) == 0 {
+        n = 1;
+        while exe::file_find_next(found.as_mut_ptr()) == 0 {
+            n += 1;
+        }
+    }
+    exe::file_find_close(found.as_mut_ptr() as usize);
+    n
 }
 
 /// Comparer for `file_dialog_build`: side by side over the display list (the directory is read twice).

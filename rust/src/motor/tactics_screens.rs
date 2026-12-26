@@ -118,7 +118,7 @@ pub(crate) unsafe extern "C" fn tactics_screen_build() {
     covered!("tel14_2 build the tactics screen");
     let c = tactics_colour;
     tactics_build_statics_init();
-    let mut widths: [u8; 9] = [0xe, 1, 5, 1, 0x3c, 0xf, 0x10, 7, 7];
+    let mut widths: [u8; 9] = if on(Opt::PositionInTactics) { [0xc, 1, 4, 0, 0x39, 0x12, 0x15, 0xb, 3] } else { [0xe, 1, 5, 1, 0x3c, 0xf, 0x10, 7, 7] };
     let mut list_widths: [u8; 2] = [0xe, 0x70];
     let mut button_widths: [u8; 2] = [3, 1];
     let mut ts = get_screen_param(0);
@@ -159,18 +159,24 @@ pub(crate) unsafe extern "C" fn tactics_screen_build() {
     tactics_build_header(ts, view, &mut widths);
     // the player list
     tactics_area([0x6e, 0x91, 0x1b8, 0x221, 1, 0, 1, 0, 2, 0, u32::MAX]);
-    let (list, handles, mut line) = if heading[0] != 0 {
+    let (list, handles, mut line) = if heading[0] != 0 || tactics_has_figures(view) {
         let list = tactics_area([0x6e, 0x91, 0x1b8, 0x221, 9, widths.as_mut_ptr() as u32, 0x15, 0, 1, 0, u32::MAX]);
         let handles = tactics_area([0x6e, 0x91, 0x1b8, 0x221, 2, list_widths.as_mut_ptr() as u32, 0x15, 0, 1, 0, u32::MAX]);
-        tel26_area_text([list, 5, 0, 0x10, c(JOB_COLOUR_BDEA), 0xc, 1, c(JOB_COLOUR_3184), heading.as_ptr() as u32]);
+        if heading[0] != 0 {
+            tel26_area_text([list, 5, 0, 0x10, c(JOB_COLOUR_BDEA), 0xc, 1, c(JOB_COLOUR_3184), heading.as_ptr() as u32]);
+        }
         (list, handles, 1u32)
     } else {
         let list = tactics_area([0x6e, 0x99, 0x1b8, 0x219, 9, widths.as_mut_ptr() as u32, 0x14, 0, 1, 0, u32::MAX]);
         let handles = tactics_area([0x6e, 0x99, 0x1b8, 0x219, 2, list_widths.as_mut_ptr() as u32, 0x14, 0, 1, 0, u32::MAX]);
         (list, handles, 0u32)
     };
+    let figures = tactics_has_figures(view).then(|| tactics_figures_area(ts, view));
     for k in 0..0x14i8 {
         tactics_build_row(ts, view, k, list, handles, line);
+        if let Some(area) = figures {
+            tactics_figures(ts, k, tactics_calls::slot_player(ts, k), area, line);
+        }
         line += 1;
     }
     // the pitch
@@ -182,7 +188,12 @@ pub(crate) unsafe extern "C" fn tactics_screen_build() {
     let white = |kit: u8, colour_at: usize| read_u8(ts + t::KIT) == kit && read_usize(club + colour_at) != 0
         && exe::database_get_colour_family(read_usize(club + colour_at)) == 5;
     let keeper_line = if white(1, 0x87) || white(2, 0x8f) || white(3, 0x97) { c(JOB_COLOUR_BDEC) } else { read_u32(tactics_build_statics::GREEN_90) };
-    let pitch = TacticsPitch { r, keeper_back: c(JOB_COLOUR_BDEA), keeper_line, field_back: title_text, field_line: title_back };
+    let mut pitch = TacticsPitch { r, keeper_back: c(JOB_COLOUR_BDEA), keeper_line, field_back: title_text, field_line: title_back };
+    if on(Opt::Kits) && on(Opt::TacticsPitch) && on(Opt::ModernLook) && exe::database_is_national_team(club) == 0 {
+        // (the match's home side; none outside a match)
+        let home = if read_u32(ts + t::HAS_MATCH_RECORD) != 0 { read_usize(ts + tactics_screen_state::FIXTURE_COPY + fixture::HOME_CLUB) } else { 0 };
+        pitch.field_back = kits_on_pitch(club, home, title_back, keeper_line);
+    }
     if read_u8(ts + t::VIEW) == 1 {
         tactics_build_overview(ts, &pitch);
     } else {
@@ -2954,9 +2965,11 @@ pub(crate) unsafe extern "C" fn draw_pitch(left: i32, top: i32, right: i32, bott
         write_u16(s::GREEN_38, rgb(0x38) as u16);
     }
     let in_the_area = area as u16 == 0xffff;
-    let line = rgb(if in_the_area { 0x80 } else { 0x50 });
-    let dark = || read_u16(s::GREEN_40) as u32;
-    let stripe = || read_u16(s::GREEN_38) as u32;
+    // (behind the lines of a box, such as the game settings, only a dark panel)
+    let ours = if in_the_area { tactics_pitch_colours() } else { on(Opt::ModernLook).then(|| [pack_pixel(0x1c, 0x21, 0x28, SCREEN_PIXEL_FORMAT) as u32; 3]) };
+    let line = ours.map_or(rgb(if in_the_area { 0x80 } else { 0x50 }), |c| c[2]);
+    let dark = || ours.map_or(read_u16(s::GREEN_40) as u32, |c| c[0]);
+    let stripe = || ours.map_or(read_u16(s::GREEN_38) as u32, |c| c[1]);
     let (first_style, first_area) = if in_the_area { (0x30, u32::MAX) } else { (0x70, area) };
     pitch_item(left, top, right, bottom, first_style, dark(), 0, first_area);
     let scaled = |k: usize| scale as f64 * read_f64(k);
@@ -3307,9 +3320,12 @@ pub(crate) unsafe fn tactics_build_menus(ts: usize, view: u8, heading: &mut [u8;
         k = k.wrapping_add(1);
     }
     tactics_menu_separator(menu);
-    tactics_text(0xa7e7f4);
-    tactics_menu_row(2, 1, 3, 0, menu);
-    if read_u8(TACTICS_PRESETS_ON) != 0 {
+    let restricted = on(Opt::RestrictTactics);
+    if !restricted {
+        tactics_text(0xa7e7f4);
+        tactics_menu_row(2, 1, 3, 0, menu);
+    }
+    if read_u8(TACTICS_PRESETS_ON) != 0 && !restricted {
         tactics_text(0xa8bf78);
         tactics_menu_row(2, 1, 4, 0, menu);
     }
@@ -3321,7 +3337,7 @@ pub(crate) unsafe fn tactics_build_menus(ts: usize, view: u8, heading: &mut [u8;
     }
     tactics_text(0xa7e7c4);
     tactics_menu_row(2, 1, 6, 0, menu);
-    if read_u8(TACTICS_PRESETS_ON) != 0 {
+    if read_u8(TACTICS_PRESETS_ON) != 0 && !restricted {
         tactics_text(0xa8bf78);
         tactics_menu_row(2, 1, 4, 0, menu);
     }
@@ -3357,7 +3373,7 @@ pub(crate) unsafe fn tactics_build_menus(ts: usize, view: u8, heading: &mut [u8;
     let mut file = [0u8; 0x104];
     for n in 0..4u32 {
         exe::human_manager_get_recent_file(read_usize(G_HUMAN_MANAGER), n, file.as_mut_ptr(), 0x104, 1, 0, 1);
-        if file[0] == 0 {
+        if file[0] == 0 || restricted {
             continue;
         }
         if !separated {
@@ -3399,12 +3415,29 @@ pub(crate) unsafe fn tactics_build_menus(ts: usize, view: u8, heading: &mut [u8;
         tactics_text(0xa8be70);
         tactics_view_row(view, 0x15, menu, Some(&mut *heading));
     }
-    // Last Match and the Edit menu
-    let bar = tactics_area([0x212, 0x50, 0x30c, 0x64, 2, 0, 1, 0, 1, 0, u32::MAX]);
+    // Last Match and the Edit menu; the assistant's menu left of them
+    let help = tactics_assistant_can_pick(ts) as u32;
+    let bar = tactics_area([0x212 - help * 0x7e, 0x50, 0x30c, 0x64, 2 + help, 0, 1, 0, 1, 0, u32::MAX]);
+    if help != 0 {
+        let label = |text: &str| copy_c_string(JOB_TEXT, format!("{text}\0").as_ptr() as usize);
+        label("Assistant");
+        let button = tel26_area_button([bar, 0, 0, 0x30, c(JOB_COLOUR_317E), 0xc, 1, c(JOB_COLOUR_3184), JOB_TEXT as u32, 0, 0]);
+        let menu = tactics_popup(0x130, button);
+        let team = read_u32(ts + tactics_screen_state::RESERVE);
+        for (value, text) in assistant_picks(read_usize(ts + t::CLUB), team) {
+            label(text);
+            tactics_menu_row(2, 1, TACTICS_ASSISTANT as u32, value, menu);
+        }
+        tactics_menu_separator(menu);
+        for (value, text, ticked) in assistant_ticks(team) {
+            label(text);
+            tactics_menu_row(if ticked { 0x2002 } else { 2 }, 1, TACTICS_ASSISTANT as u32, value, menu);
+        }
+    }
     tactics_text(0x98e828);
-    tel26_area_button([bar, 0, 0, 0x30, c(JOB_COLOUR_317E), 0xc, 1, c(JOB_COLOUR_3184), JOB_TEXT as u32, 0xe, 0]);
+    tel26_area_button([bar, help, 0, 0x30, c(JOB_COLOUR_317E), 0xc, 1, c(JOB_COLOUR_3184), JOB_TEXT as u32, 0xe, 0]);
     tactics_text(0xa8be68);
-    let button = tel26_area_button([bar, 1, 0, 0x30, c(JOB_COLOUR_317E), 0xc, 1, c(JOB_COLOUR_3184), JOB_TEXT as u32, 0, 0]);
+    let button = tel26_area_button([bar, 1 + help, 0, 0x30, c(JOB_COLOUR_317E), 0xc, 1, c(JOB_COLOUR_3184), JOB_TEXT as u32, 0, 0]);
     let menu = tactics_popup(0x130, button);
     let edit_row = |enabled: bool, id: u32| if enabled { tactics_menu_row(2, 1, id, 0, menu) } else { tactics_menu_row(2, 0x21, 0, 0, menu) };
     tactics_text(0xa8be60);
@@ -3434,7 +3467,13 @@ pub(crate) unsafe fn tactics_build_header(ts: usize, view: u8, widths: &mut [u8;
         }
         tel26_copy_text((JOB_TEXT + n) as *mut u8, 0x989ad8 as *const u8);
     }
-    exe::screenmanager_add_text_item(G_SCREEN_MANAGER, 0x6e, 0x69, 0x1b8, 0x8c, 2, 0, 0xc, 3, c(JOB_COLOUR_BDEC), (JOB_TEXT) as usize as u32, 1);
+    // what the assistant said stands where the formation's name does (it names the shape), until the next click
+    let club = read_usize(ts + t::CLUB);
+    if tactics_assistant_can_pick(ts) && assistant_has_note(club) {
+        assistant_note(club, 0x68);
+    } else {
+        exe::screenmanager_add_text_item(G_SCREEN_MANAGER, 0x6e, 0x69, 0x1b8, 0x8c, 2, 0, 0xc, 3, c(JOB_COLOUR_BDEC), (JOB_TEXT) as usize as u32, 1);
+    }
     if read_u8(ts + t::LOCKED) != 0 {
         tactics_text(0xa8be18);
         exe::screenmanager_add_text_item(G_SCREEN_MANAGER, 0x154, 0x69, 0x1b8, 0x7d, 1, 0, 0x4c, 1, c(JOB_COLOUR_BDEC), (JOB_TEXT) as usize as u32, 1);
@@ -3457,8 +3496,10 @@ pub(crate) unsafe fn tactics_build_header(ts: usize, view: u8, widths: &mut [u8;
             tel26_area_text([tabs, col, 0, 0x30, c(TACTICS_COLOUR_BDD6), 0x2c, 1, c(JOB_COLOUR_3184), JOB_TEXT as u32]);
         }
     };
-    table(1, 2, 0xa8be00, core::ptr::read(0x89c69e as *const u8) as u32);
-    table(2, 3, 0xa8bdf0, core::ptr::read(0x89c73c as *const u8) as u32);
+    if !on(Opt::RestrictTactics) {
+        table(1, 2, 0xa8be00, core::ptr::read(0x89c69e as *const u8) as u32);
+        table(2, 3, 0xa8bdf0, core::ptr::read(0x89c73c as *const u8) as u32);
+    }
     // the column widths: the extra columns merge into the one the view shows
     match view {
         1 | 3 | 4 | 5 => {
@@ -3506,9 +3547,11 @@ pub(crate) unsafe fn tactics_build_row(ts: usize, view: u8, k: i8, list: u32, ha
                 let p = x::slot_player(ts, r);
                 p != 0 && read_u32(p) == read_u32(ts + t::CAPTAIN)
             });
+            // (Modern UI: with the first place empty the mark goes to the first row with a player)
+            let first = if on(Opt::TacticsPitch) { (0..0x14i8).find(|&r| x::slot_player(ts, r) != 0) } else { Some(0) };
             let mark = match captain_row() {
                 Some(r) if r == k => true,
-                _ => captain_row().is_none() && k == 0,
+                _ => captain_row().is_none() && first == Some(k),
             };
             if mark {
                 covered!("tel14_2 captain mark");
@@ -3523,11 +3566,15 @@ pub(crate) unsafe fn tactics_build_row(ts: usize, view: u8, k: i8, list: u32, ha
         }
     }
     // the number: clickable on the pitch or for a substitute who can still come on
-    let number_colour = if k < 0xb { c(JOB_COLOUR_BE04) } else { c(tactics_build_statics::BENCH_NUMBER) };
+    let (number_colour, number_text) = if on(Opt::TacticsPitch) && on(Opt::ModernLook) {
+        (text_word(SLOT.map(|v| v as i32)), text_word([0x8f, 0xb3, 0xd9]))
+    } else {
+        (if k < 0xb { c(JOB_COLOUR_BE04) } else { c(tactics_build_statics::BENCH_NUMBER) }, c(JOB_COLOUR_3184))
+    };
     x::slot_number_text(ts, k);
     let outside_squad = read_u32(ts + t::HAS_MATCH_RECORD) != 0 && k >= ((read_u8(ts + t::BENCH_SIZE) & 0xf) as i8).wrapping_add(0xb);
     if outside_squad {
-        tel26_area_text([list, 0, line, 0x30, number_colour, 0x2c, 1, c(JOB_COLOUR_3184), JOB_TEXT as u32]);
+        tel26_area_text([list, 0, line, 0x30, number_colour, 0x2c, 1, number_text, JOB_TEXT as u32]);
     } else {
         let mut clickable = x::slot_pitch_position(ts, k, core::ptr::null_mut()) != 0;
         if !clickable && x::slot_on_bench(ts, k) != 0 {
@@ -3540,10 +3587,10 @@ pub(crate) unsafe fn tactics_build_row(ts: usize, view: u8, k: i8, list: u32, ha
         }
         if clickable {
             let flags = if read_only { 1 } else { 0x42 };
-            tactics_item([flags, 0, 0, 0, 0, 0, line, 0x30, number_colour, number_colour, 0xc, 1, c(JOB_COLOUR_3184), JOB_TEXT as u32, 0,
+            tactics_item([flags, 0, 0, 0, 0, 0, line, 0x30, number_colour, number_colour, 0xc, 1, number_text, JOB_TEXT as u32, 0,
                 0x19, k as i32 as u32, list]);
         } else {
-            tel26_area_text([list, 0, line, 0x30, number_colour, 0xc, 1, c(JOB_COLOUR_3184), JOB_TEXT as u32]);
+            tel26_area_text([list, 0, line, 0x30, number_colour, 0xc, 1, number_text, JOB_TEXT as u32]);
         }
     }
     if !read_only {
@@ -3563,7 +3610,15 @@ pub(crate) unsafe fn tactics_build_row(ts: usize, view: u8, k: i8, list: u32, ha
     }
     tactics_build_row_column(ts, view, k, player, list, line, number_colour);
     // the name
+    // (who is not on the pitch: a lighter grey in the calm look, which can be read on the panel)
+    let ink = |colour: usize| if colour == JOB_COLOUR_317E && on(Opt::CalmLook) && on(Opt::ModernLook) { text_word([0xa0, 0xa8, 0xb2]) } else { c(colour) };
     x::slot_name_text(ts, k, 1);
+    // (Modern UI: a name that would run into the figures beside it goes short, as on the pitch)
+    // (measured in the font it is drawn in)
+    let font = if on(Opt::BiggerText) { 3 } else { 2 };
+    if tactics_has_figures(view) && comp_text::width_in_800_layout(font, JOB_TEXT) > 84 {
+        x::slot_name_text(ts, k, 5);
+    }
     if read_u8(JOB_TEXT) == 0 {
         return;
     }
@@ -3576,7 +3631,7 @@ pub(crate) unsafe fn tactics_build_row(ts: usize, view: u8, k: i8, list: u32, ha
             JOB_COLOUR_317E
         };
         let id = if exe::database_is_national_team(read_usize(ts + t::CLUB)) != 0 { 0x7dc } else { 0x7d7 };
-        tactics_item([0x202, 0, 0, 0, 0, 4, line, 1, 0, 0, 1, 2, c(colour), JOB_TEXT as u32, 0, id, player as u32, list]);
+        tactics_item([0x202, 0, 0, 0, 0, 4, line, 1, 0, 0, 1, 2, ink(colour), JOB_TEXT as u32, 0, id, player as u32, list]);
     } else {
         let colour = if x::slot_motm(ts, k) != 0 {
             JOB_COLOUR_BDE8
@@ -3585,7 +3640,7 @@ pub(crate) unsafe fn tactics_build_row(ts: usize, view: u8, k: i8, list: u32, ha
         } else {
             JOB_COLOUR_317E
         };
-        tactics_item([1, 0, 0, 0, 0, 4, line, 1, 0, 0, 1, 2, c(colour), JOB_TEXT as u32, 0, 0, 0, list]);
+        tactics_item([1, 0, 0, 0, 0, 4, line, 1, 0, 0, 1, 2, ink(colour), JOB_TEXT as u32, 0, 0, 0, list]);
     }
 }
 
@@ -3614,6 +3669,9 @@ pub(crate) unsafe fn tactics_build_overview(ts: usize, pitch: &TacticsPitch) {
         let wide = x::central_in_line(fm, position, players);
         let (mut cx, mut cy) = (0i32, 0i32);
         x::pitch_point(position, &pitch.r, &mut cx, &mut cy, wide);
+        if position & 2 != 0 && on(Opt::TacticsPitch) && on(Opt::CalmLook) {
+            cy -= 8; // the sweeper's condition stood over the goalkeeper's shirt
+        }
         let (back, line, name_colour) = if pending == 0 {
             let keeper = position & 1 != 0;
             (if keeper { pitch.keeper_back } else { pitch.field_back }, if keeper { pitch.keeper_line } else { pitch.field_line },
@@ -3623,11 +3681,16 @@ pub(crate) unsafe fn tactics_build_overview(ts: usize, pitch: &TacticsPitch) {
             (g, tactics_colour(tactics_build_statics::GREEN_40), g)
         };
         x::slot_number_text(ts, row);
+        let (back, line) = if tactics_row_out(ts, row) { out_shirt() } else { (back, line) };
         tactics_slot_circle(ts, cx, cy, ord, back & 0xffff, line & 0xffff, later, true);
         if x::slot_customised(ts, slot) != 0 {
             tactics_slot_customised_mark(cx, cy - 0x13, cy + 9, back & 0xffff);
         }
         x::slot_name_text(ts, row, 5);
+        if on(Opt::TacticsPitch) {
+            tactics_tags(ts, row, cx, cy);
+            continue;
+        }
         tactics_item([1, (cx - 0x2d) as u32, (cy + 6) as u32, (cx + 0x2d) as u32, (cy + 0x10) as u32, 0, 0, 1, 0, 0, 0xc, 1, name_colour,
             JOB_TEXT as u32, 0, 0, 0, u32::MAX]);
     }
@@ -3704,6 +3767,7 @@ pub(crate) unsafe fn tactics_build_zones(ts: usize, pitch: &TacticsPitch) {
         };
         x::slot_number_text(ts, row);
         let (cx, cy) = ((x2 - x1) / 2 + x1, (y1 - y2) / 2 + y2);
+        let (back, line) = if tactics_row_out(ts, row) { out_shirt() } else { (back, line) };
         tactics_slot_circle(ts, cx, cy, ord, back & 0xffff, line & 0xffff, later, false);
         if x::slot_customised(ts, slot) != 0 {
             tactics_slot_customised_mark(cx, cy - 0xe, cy + 0xe, back & 0xffff);
@@ -4484,6 +4548,13 @@ pub(crate) unsafe fn tactics_screen_handle_event_body(cell: u32, text: usize) ->
         }
     }
     let id = tel26_item_id(item);
+    if id == TACTICS_ASSISTANT && tactics_assistant_can_pick(ts) {
+        return tactics_assistant_pick(ts, tel26_item_value(item) as u32);
+    }
+    // any other click: the assistant's note goes
+    if item != -1 && on(Opt::Assistant) {
+        assistant_note_read();
+    }
     if id == 0xe {
         return tactics_event_last_match(c);
     }
@@ -4583,6 +4654,38 @@ pub(crate) unsafe fn tactics_screen_construct_members(ts: usize) {
         tactics_screen_calls::call0(FORMATION_CONSTRUCT_FN, ts + block);
         exe::crt_vector_constructor_iterator(ts + block + tactics_screen::TEAM_PLAYERS, 0x1be, 0x14, MATCH_PLAYER_CONSTRUCT_FN, 0x6ebd60usize);
     }
+}
+
+/// The id of the rows of the "Assistant" menu (option `Assistant`); their value as for `assistant_click`.
+const TACTICS_ASSISTANT: u16 = 0x3a;
+
+/// Whether the assistant can pick on this screen: the manager's own team, to be changed, outside a match.
+unsafe fn tactics_assistant_can_pick(ts: usize) -> bool {
+    use tactics_screen as t;
+    // (a match record alone does not stop it: outside a match it only says which match is next)
+    on(Opt::Assistant) && read_u32(ts + t::READ_ONLY) == 0 && read_usize(ts + t::MATCH) == 0
+        && exe::human_manager_current_controls_club(read_usize(ts + t::CLUB), 0, 1) != 0
+}
+
+/// A row of the assistant's menu: he picks for the formation as it stands on the screen, or a tick changes.
+unsafe fn tactics_assistant_pick(ts: usize, value: u32) -> i32 {
+    let (club, team) = (read_usize(ts + tactics_screen::CLUB), read_u32(ts + tactics_screen_state::RESERVE));
+    let active = exe::human_manager_get_active_tactic(read_usize(G_HUMAN_MANAGER), 0usize);
+    if active != 0 {
+        // (what was changed here is not in the manager's tactic yet: it is lent to it for the pick)
+        let size = tactics_screen_state::FORMATION_SIZE as usize;
+        let kept = core::slice::from_raw_parts(active as *const u8, size).to_vec();
+        core::ptr::copy((ts + tactics_screen::FORMATION) as *const u8, active as *mut u8, size);
+        // (for the next match when the screen knows it)
+        let fixture = if read_u32(ts + tactics_screen::HAS_MATCH_RECORD) != 0 { ts + tactics_screen_state::FIXTURE_COPY } else { 0 };
+        assistant_click(value, club, team, fixture);
+        core::ptr::copy(kept.as_ptr(), active as *mut u8, size);
+        // (a tick changes nothing on the screen's side: what was changed here stays)
+        if value <= Pick::Best20 as u32 {
+            tactics_screen_read_club_tactics(ts, true);
+        }
+    }
+    TACTICS_EVENT_REDRAW
 }
 
 /// Copies one Tactics data block of the club into the screen object (captain, set piece takers, penalty order,
@@ -4959,6 +5062,13 @@ pub(crate) unsafe fn tactics_build_row_column(ts: usize, view: u8, k: i8, player
     let c = tactics_colour;
     let on_pitch_colour = || if x::slot_pitch_position(ts, k, core::ptr::null_mut()) != 0 { JOB_COLOUR_BDEC } else { JOB_COLOUR_317E };
     let player_data = || if !player.is_null() { player.player().addr() } else { 0 };
+    // by the option the condition view also shows the positions, with the injury text one column to the left
+    let both = view == 2 && on(Opt::PositionInTactics);
+    if both && player_data() != 0 {
+        let positions: unsafe extern "C" fn(usize, usize, u32, u32) -> u32 = core::mem::transmute(FN_DATABASE_FORMAT_PLAYER_POSITIONS);
+        positions(player_data(), JOB_TEXT, 0x7d0, 1);
+        tel26_area_text([list, 6, line, 1, 0, 1, 1, if on(Opt::TacticsPitch) { text_word(GOLD) } else { c(on_pitch_colour()) }, JOB_TEXT as u32]);
+    }
     match view {
         1 => {
             if player.is_null() || player_data() == 0 {
@@ -4966,8 +5076,8 @@ pub(crate) unsafe fn tactics_build_row_column(ts: usize, view: u8, k: i8, player
             }
             let positions: unsafe extern "C" fn(usize, usize, u32, u32) -> u32 = core::mem::transmute(FN_DATABASE_FORMAT_PLAYER_POSITIONS);
             positions(player_data(), JOB_TEXT, 0x7d0, 1);
-            let colour = on_pitch_colour();
-            tel26_area_text([list, 6, line, 1, 0, 1, 1, c(colour), JOB_TEXT as u32]);
+            let colour = if on(Opt::TacticsPitch) { text_word(GOLD) } else { c(on_pitch_colour()) };
+            tel26_area_text([list, 6, line, 1, 0, 1, 1, colour, JOB_TEXT as u32]);
         }
         3 | 4 | 5 => {
             if player.is_null() || player_data() == 0 {
@@ -4989,7 +5099,7 @@ pub(crate) unsafe fn tactics_build_row_column(ts: usize, view: u8, k: i8, player
             let mut status_colour: u32 = number_colour;
             x::slot_status_text(ts, k, &mut status_colour);
             if read_u8(JOB_TEXT) != 0 {
-                tel26_area_text([list, 6, line, 1, 0, 1, 1, status_colour & 0xffff, JOB_TEXT as u32]);
+                tel26_area_text([list, if both { 5 } else { 6 }, line, 1, 0, 1, 1, status_colour & 0xffff, JOB_TEXT as u32]);
             }
             if view == 2 {
                 let condition = x::slot_byte(0x8aafd0, ts, k);
@@ -5001,8 +5111,8 @@ pub(crate) unsafe fn tactics_build_row_column(ts: usize, view: u8, k: i8, player
                 } else {
                     tactics_text(0x98e98c);
                 }
-                let colour = on_pitch_colour();
-                tel26_area_text([list, 7, line, 1, 0, 0xc, 1, c(colour), JOB_TEXT as u32]);
+                let colour = if on(Opt::TacticsPitch) { text_word(condition_colour(condition as i32)) } else { c(on_pitch_colour()) };
+                tel26_area_text([list, 7, line, 1, 0, 0xc, 1, colour, JOB_TEXT as u32]);
             } else {
                 let rating = x::slot_byte(0x8ab150, ts, k);
                 if rating <= 0 {
@@ -5135,26 +5245,31 @@ pub(crate) unsafe fn tactics_slot_circle(ts: usize, cx: i32, cy: i32, ord: u32, 
     use tactics_screen as t;
     let read_only = read_u32(ts + t::READ_ONLY) != 0;
     let (top, bottom) = if overview { (cy - 0x12, cy + 8) } else { (cy - 0xd, cy + 0xd) };
+    let marker = if on(Opt::TacticsPitch) && on(Opt::ModernLook) { SHIRT } else { 0x10030 };
     if later != 0 {
         if overview {
-            tactics_item([1, (cx - 0x11) as u32, (cy - 0x16) as u32, (cx + 9) as u32, (cy + 4) as u32, 0, 0, 0x10030, line, line, 0, 1, back,
+            tactics_item([1, (cx - 0x11) as u32, (cy - 0x16) as u32, (cx + 9) as u32, (cy + 4) as u32, 0, 0, marker, line, line, 0, 1, back,
                 TACTICS_EMPTY as u32, 0, 0, 0, u32::MAX]);
         } else {
-            tactics_item([1, (cx - 0x11) as u32, (cy - 0x11) as u32, (cx + 9) as u32, (cy + 9) as u32, 0, 0, 0x10030, line, line, 0, 1, back,
+            tactics_item([1, (cx - 0x11) as u32, (cy - 0x11) as u32, (cx + 9) as u32, (cy + 9) as u32, 0, 0, marker, line, line, 0, 1, back,
                 TACTICS_EMPTY as u32, 0, 0, 0, u32::MAX]);
         }
     }
     let flags = if read_only { 1 } else { 0x246 };
-    tactics_item([flags, (cx - 0xd) as u32, top as u32, (cx + 0xd) as u32, bottom as u32, 0, 0, 0x10030, line, line, 0, 1, back,
+    tactics_item([flags, (cx - 0xd) as u32, top as u32, (cx + 0xd) as u32, bottom as u32, 0, 0, marker, line, line, 0xc, 1, back,
         JOB_TEXT as u32, 0, 0x1d, ord, u32::MAX]);
     if overview && !read_only {
-        tactics_item([0x346, (cx - 0xd) as u32, top as u32, (cx + 0xd) as u32, bottom as u32, 0, 0, 0x10020, line, line, 0, 1, back,
+        let ring = if marker == SHIRT { 1 } else { 0x10020 };
+        tactics_item([0x346, (cx - 0xd) as u32, top as u32, (cx + 0xd) as u32, bottom as u32, 0, 0, ring, line, line, 0, 1, back,
             0, 0, 0x1e, ord, u32::MAX]);
     }
 }
 
 /// The customised mark around a circle.
 pub(crate) unsafe fn tactics_slot_customised_mark(cx: i32, top: i32, bottom: i32, back: u32) {
+    if on(Opt::TacticsPitch) && on(Opt::ModernLook) {
+        return; // no ring around a shirt
+    }
     tactics_item([1, (cx - 0xe) as u32, top as u32, (cx + 0xe) as u32, bottom as u32, 0, 0, 0x10020, 0, 0, 0, 1, back, 0, 0, 0, 0, u32::MAX]);
 }
 

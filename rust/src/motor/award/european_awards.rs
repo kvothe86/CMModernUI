@@ -77,7 +77,8 @@ pub(crate) unsafe extern "thiscall" fn europe_rules_get_ineligibility_code(this:
         return base();
     }
     let european = [KEY_CLUB_COMP_INTER_TOTO_CUP, KEY_CLUB_COMP_UEFA_CUP, KEY_CLUB_COMP_UEFA_EUROPEAN_CHAMPIONS_LEAGUE, KEY_CLUB_COMP_EUROPEAN_CUP_WINNERS_CUP];
-    if !european.iter().any(|&k| read_u32(k) == comp) {
+    if !european.iter().any(|&k| read_u32(k) == comp)
+        || on(Opt::JanuarySigningsInEurope) && comp == read_u32(KEY_CLUB_COMP_UEFA_EUROPEAN_CHAMPIONS_LEAGUE) {
         return base();
     }
     let object = read_usize(read_usize(G_COMP_OBJECT_TABLE) + comp as usize * 4);

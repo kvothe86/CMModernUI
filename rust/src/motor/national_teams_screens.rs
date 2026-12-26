@@ -639,6 +639,7 @@ pub(crate) unsafe extern "thiscall" fn network_host_or_join_game(this: usize, jo
         let listen: unsafe extern "thiscall" fn(usize, u32) -> u32 = tcpip_fn(0x8ae370);
         if listen(this, NETWORK_PORT) != 0 {
             write_u32(this + network_game::CONNECTED, 1);
+            crate::net_play::hosting();
         }
         network_copy(this + network_game::SERVER_NAMES, name);
         exe::at_944c28(this + network_game::SERVER_ADDRESSES, 0x32);
@@ -659,6 +660,9 @@ pub(crate) unsafe extern "thiscall" fn network_host_or_join_game(this: usize, jo
     let mut socket_address = [0u8; 0x10];
     let parse: unsafe extern "thiscall" fn(usize, usize, usize) = tcpip_fn(0x8ae0d0);
     parse(this, socket_address.as_mut_ptr() as usize, address);
+    if let Some(found) = crate::net_play::resolve(&core::ffi::CStr::from_ptr(address as *const i8).to_string_lossy()) {
+        socket_address[4..8].copy_from_slice(&found);
+    }
     let connect: unsafe extern "thiscall" fn(usize, u32, usize) -> u16 = tcpip_fn(0x8ae640);
     let socket = connect(this, NETWORK_PORT, socket_address.as_ptr() as usize);
     write_u16(this + network_game::SOCKETS, socket);
@@ -848,6 +852,11 @@ pub(crate) unsafe fn tcpip_close_and_free(this: usize) {
 pub(crate) unsafe fn network_send_on(this: usize, slot: u16, data: usize, length: u32) -> bool {
     let send: unsafe extern "thiscall" fn(usize, u32, usize, u32) -> i32 = tcpip_fn(FN_TCPIP_SEND_TO_CONNECTION);
     let header = length.to_le_bytes();
+    if crate::options::on(crate::options::Opt::NetworkFast) {
+        // in one go: five separate sends would be five messages on the line
+        let whole = [&header[..], core::slice::from_raw_parts(data as *const u8, length as usize)].concat();
+        return send(this, slot as u32, whole.as_ptr() as usize, whole.len() as u32) != -2;
+    }
     for k in 0..4 {
         send(this, slot as u32, header.as_ptr() as usize + k, 1);
     }

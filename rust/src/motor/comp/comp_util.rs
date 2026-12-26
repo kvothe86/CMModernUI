@@ -761,6 +761,15 @@ pub(crate) unsafe extern "C" fn comp_util_scale_by_round(low: u32, high: u32, ro
 /// `comp_history_row::CHAMPION` (+0xa), +0xe, +0x12, +0x16. Returns the row. No SEH, no random draw, no locals.
 /// Original: `comp_util_add_history_record` (0x4afce0, comp_util.cpp, cdecl).
 pub(crate) unsafe extern "C" fn comp_util_add_history_record(league: usize, a: u32, b: u32, c: u32, d: u32) -> usize {
+    // one winner a season: the same cup filed twice keeps its first row (always on)
+    let (comp, year) = (read_usize(league + 4), read_u16(G_CURRENT_DATE_YEAR));
+    let table = read_usize(G_CLUB_COMP_HISTORY_TABLE);
+    for k in 0..if comp == 0 || table == 0 { 0 } else { read_i32(G_CLUB_COMP_HISTORY_COUNT).max(0) as usize } {
+        let row = table + k * 26;
+        if read_usize(row + 4) == comp && read_u16(row + 8) == year && read_u32(row + comp_history_row::CHAMPION) == a {
+            return row;
+        }
+    }
     let mut r = free_comp_history_row();
     if r == 0 {
         covered!("competition history grow");

@@ -100,7 +100,7 @@ pub(crate) unsafe extern "C" fn contract_screens_offer_contract_to_staff(staff: 
     let job = offer_job(read_usize(G_CONTRACT_MANAGER), staff.addr());
     let talks = find_talks(read_usize(G_CONTRACT_MANAGER), staff.addr(), mgr.addr(), club.addr());
     let mut talks_role: i8 = -1;
-    if talks != 0 {
+    if talks != 0 && !on(Opt::InstantStatusReset) {
         talks_role = read_i8(talks + contract_talks::ROLE);
         if talks_role > -1 && exe::date_operator_3d_3d(talks + contract_talks::DATE, read_u32(G_CURRENT_DATE), read_u32(G_CURRENT_DATE + 4)) != 0 && jobs < 2 {
             covered!("tel24_1 offer contract after talks today");
@@ -300,7 +300,7 @@ pub(crate) unsafe extern "C" fn contract_screens_build_set_role_screen() {
         let fee_cap = max_fee(cs_shortlist_manager(), club, staff.addr(), role as u32);
         if exe::database_is_player_job(job) == 0 {
             tel26_area_text([choices, 1, row, 1, 0, 1, 3, grey, TS_TEXT as u32]);
-        } else if expected != 0 && talks != 0 {
+        } else if expected != 0 && talks != 0 && !on(Opt::InstantStatusReset) {
             let colour = if role == current { yellow } else { grey };
             tel26_area_text([choices, 1, row, 1, 0, 1, 3, colour, TS_TEXT as u32]);
         } else {
@@ -888,7 +888,8 @@ pub(crate) unsafe extern "C" fn contract_screens_build_offer_contract_screen() {
     if !own.is_null() && own.addr() == club && exe::database_is_player_job(staff.job_for_club() as i8) != 0 {
         covered!("tel24_2 offer screen squad popup");
         exe::database_get_club_kit_colours(own, 1, &mut a, &mut b);
-        let button = tel26_add_button([0x69, 0xf, 0x78, 0x23, 0x30, b, 0xc, 1, a, 0, 0, 0]);
+        let [rx1, ry1, rx2, ry2] = look_related();
+        let button = tel26_add_button([rx1, ry1, rx2, ry2, 0x30, b, 0xc, 1, a, 0, 0, 0]);
         let popup = tel26_add_area(current_human_display(), [0, 0, 0, 0, 0, 0, 0, 0, 0x30, job_colour(JOB_COLOUR_31AA), button]);
         let squad = own.addr() + club::SQUAD;
         exe::crt_qsort(squad, 0x32, 4, CS_SORT_BY_APPEARANCES);

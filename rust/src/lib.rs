@@ -29,11 +29,16 @@ mod detours;
 mod spy;
 mod extension;
 mod iat_hooks;
+pub mod heap_check;
+pub(crate) mod history_files;
 mod crt;
 mod motor;
+pub mod options;
 mod resolution;
 mod simulation;
 mod stack_probe;
+pub(crate) mod tweaks;
+mod net_play;
 pub mod standalone;
 mod vc6crt;
 mod vc6print;
@@ -79,6 +84,7 @@ unsafe fn system_ddraw_create() -> Option<FnDirectDrawCreate> {
 pub unsafe extern "system" fn DllMain(_module: *mut c_void, reason: u32, _reserved: *mut c_void) -> i32 {
     const DLL_PROCESS_ATTACH: u32 = 1;
     if reason == DLL_PROCESS_ATTACH {
+        options::load();
         cm0102_base::ganchos::definir_ramo(comparison::branch);
         cm0102_base::ganchos::definir_visivel(allocator::enter_visible, allocator::leave_visible);
         detours::apply_resolution(); // CM_RESOLUCAO=1080 (experiment): before everything

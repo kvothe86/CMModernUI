@@ -2515,6 +2515,12 @@ pub(crate) unsafe extern "thiscall" fn sort_table(league: usize, rows: usize) ->
     let league = League(league);
     let n = || league.club_count();
     let rows = if rows == 0 { league.table() } else { rows };
+    // The comparers take the league from two globals: matches played at once sort one after the other.
+    // Not the original: its bubble pass swaps the league's own rows also when it sorts a copy (`group_decided`, in a match of
+    // a league with head-to-head first). Two matches at once could tear the rows of a league
+    // that way; the pass now goes over the rows it was given.
+    static SORTING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = crate::parallel::in_task().then(|| SORTING.lock().unwrap_or_else(|e| e.into_inner()));
     if league.games_per_club() == -1 && n() > 0 && league.active() != 0 {
         league.set_games_per_club((n() - 1).wrapping_mul(league.legs()));
     }
@@ -2554,12 +2560,11 @@ pub(crate) unsafe extern "thiscall" fn sort_table(league: usize, rows: usize) ->
                 let mut i: i8 = 0;
                 loop {
                     let (oa, ob) = (LEAGUE_TABLE_ROW_SIZE * i as i32 as usize, LEAGUE_TABLE_ROW_SIZE * (i as i32 + 1) as usize);
-                    let (a, b) = (league.table() + oa, league.table() + ob);
+                    let (a, b) = (rows + oa, rows + ob);
                     let col = read_usize(read_usize(G_LEAGUE_SORT_CURRENT_LEAGUE) + league::TABLE_COLUMN);
                     let decides = read_usize(a) == 0 || read_usize(b) == 0 || is_sort_tie(a, b, col);
-                    if decides && exe::league_compare_table_rows(league.table() + oa, league.table() + ob) > 0 {
-                        let t = league.table();
-                        core::ptr::swap_nonoverlapping((t + oa) as *mut u8, (t + ob) as *mut u8, LEAGUE_TABLE_ROW_SIZE); // the row swap
+                    if decides && exe::league_compare_table_rows(a, b) > 0 {
+                        core::ptr::swap_nonoverlapping(a as *mut u8, b as *mut u8, LEAGUE_TABLE_ROW_SIZE); // the row swap
                         trocou = true;
                     }
                     i = i.wrapping_add(1);

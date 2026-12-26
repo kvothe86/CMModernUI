@@ -2208,7 +2208,7 @@ pub(crate) unsafe extern "thiscall" fn staff_contract_set_to_desired_contract(th
         let day_of_year = read_u16(exe::date_date_549f70(&mut dmy, day as u32, month as u32, 0x7ce, u32::MAX));
         let k = exe::key_nation_index_of_club(club) as i8 as isize;
         let mut year = read_u16(G_CURRENT_DATE_YEAR);
-        if read_u32((G_LEAGUE_TABLE as isize + 72 * k) as usize + key_nation_record::SPLIT_SEASON_FLAG) != 0 {
+        if read_u32(0xb63d60usize.wrapping_add(((k) * 72) as usize) + key_nation_record::SPLIT_SEASON_FLAG) != 0 {
             year = year.wrapping_add(1);
         }
         let sh = person.player().addr();
@@ -2422,6 +2422,9 @@ pub(crate) unsafe extern "thiscall" fn staff_contract_set_to_desired_contract(th
         ct.set_goal_bonus(-1);
         ct.set_assist_bonus(-1);
         ct.set_clean_sheet_bonus(-1);
+    }
+    if on(Opt::HalveSigningFees) {
+        write_u32(fee, read_u32(fee) >> 1);
     }
     let tenth = (vv * f(rdata::F32_0_1000000015)) as f32 as f64;
     ftol(if extras > tenth { tenth } else { extras } + paid)

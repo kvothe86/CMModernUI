@@ -11,6 +11,7 @@
 //!
 //! RGB565 -> 8 bits por canal com replicacao de bits (31 -> 255, 63 -> 255).
 
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Mutex, OnceLock};
 
 use crate::reducao::Reducao;
@@ -83,6 +84,7 @@ pub unsafe fn definir_janela(hwnd: HWND, tela_cheia: bool) {
             linha(&format!("apresentacao: janela {:p}, procedimento original {:#x}", hwnd, t.proc_original));
         }
     }
+    FULL.store(tela_cheia, Relaxed);
     if oculto() {
         // O jogo recoloca a janela no centro sempre que reinicia o video; ela volta para fora da tela.
         win::SetWindowPos(hwnd, core::ptr::null_mut(), -32000, -32000, 0, 0, win::SWP_NOSIZE | win::SWP_NOZORDER | win::SWP_NOACTIVATE);
@@ -99,11 +101,38 @@ pub unsafe fn definir_janela(hwnd: HWND, tela_cheia: bool) {
 /// e nessa hora ele mesmo devolve a janela a 800x600 no centro da tela; por isso o tamanho e a
 /// posicao escolhidos pelo jogador sao reaplicados.
 unsafe fn tornar_redimensionavel(hwnd: HWND) {
-    let estilo = win::GetWindowLongA(hwnd, win::GWL_STYLE) as u32;
+    let mut estilo = win::GetWindowLongA(hwnd, win::GWL_STYLE) as u32;
+    // Without a frame (`window_place`: it does not fit beside the taskbar) the window stays as it is, unless the player
+    // chose maximised or a size that fits.
+    const WS_POPUP: u32 = 0x8000_0000;
+    const WS_CAPTION: u32 = 0x00c0_0000;
+    // a chosen size as wide or as high as the screen: no frame, in the middle of it
+    let (sw, sh) = screen_size();
+    if let Some(p) = preferencia::ler().filter(|p| !p.maximizada && (p.largura >= sw || p.altura >= sh)) {
+        let (w, h) = (p.largura.min(sw), p.altura.min(sh));
+        let style = estilo & !(WS_CAPTION | win::WS_THICKFRAME | win::WS_MAXIMIZEBOX) | WS_POPUP;
+        win::SetWindowLongA(hwnd, win::GWL_STYLE, style as isize);
+        win::SetWindowPos(hwnd, core::ptr::null_mut(), (sw - w) / 2, (sh - h) / 2, w, h, win::SWP_NOZORDER | win::SWP_NOACTIVATE | win::SWP_FRAMECHANGED);
+        linha(&format!("apresentacao: no frame, {w} x {h}"));
+        return;
+    }
+    if estilo & WS_POPUP != 0 {
+        if !preferencia::ler().is_some_and(|p| p.maximizada || p.altura + win::GetSystemMetrics(4) <= win::GetSystemMetrics(17)) {
+            return;
+        }
+        estilo = estilo & !WS_POPUP | WS_CAPTION;
+    }
     let novo = estilo | win::WS_THICKFRAME | win::WS_MAXIMIZEBOX;
     let mut cliente = RECT::default();
     win::GetClientRect(hwnd, &mut cliente);
-    let preferido = preferencia::ler();
+    // without a choice the layout's size, as large on the screen as Windows' scaling would make it; the display opened
+    // again (another font) finds its frame there and keeps its size
+    let preferido = preferencia::ler().or_else(|| {
+        let room = (sw - 2 * win::GetSystemMetrics(32), win::GetSystemMetrics(17)); // SM_CXSIZEFRAME, SM_CYFULLSCREEN
+        let (w, h) = first_size((cliente.right, cliente.bottom), (scaled(cliente.right), scaled(cliente.bottom)), room);
+        (estilo & win::WS_THICKFRAME == 0 && w > cliente.right)
+            .then(|| preferencia::Janela { largura: w, altura: h, maximizada: false, posicao: Some(middle(w, h)) })
+    });
     let (cw, ch) = preferido.map_or((cliente.right, cliente.bottom), |p| (p.largura, p.altura));
     let mut janela = RECT::default();
     win::GetWindowRect(hwnd, &mut janela);
@@ -123,6 +152,63 @@ unsafe fn tornar_redimensionavel(hwnd: HWND) {
     }
     linha(&format!("apresentacao: janela redimensionavel, area cliente {}x{}{}", cw, ch,
         if preferido.is_some_and(|p| p.maximizada) { " (maximizada)" } else { "" }));
+}
+
+/// The room the picture has now (inside the window), if there is a window.
+pub fn window_size() -> Option<(i32, i32)> {
+    let (hwnd, mut r) = (tela().hwnd as HWND, RECT::default());
+    unsafe { win::GetClientRect(hwnd, &mut r) };
+    (r.right > 0).then_some((r.right, r.bottom))
+}
+
+/// The size the player chose last (a maximised window has none).
+pub fn chosen_size() -> Option<(i32, i32)> {
+    preferencia::ler().filter(|p| !p.maximizada).map(|p| (p.largura, p.altura))
+}
+
+/// A length at 100% in Windows' own scaling (120 dots an inch is 125%).
+fn scaled(v: i32) -> i32 {
+    static DPI: OnceLock<i32> = OnceLock::new();
+    let dpi = *DPI.get_or_init(|| unsafe {
+        let dc = win::GetDC(core::ptr::null_mut());
+        let k = win::GetDeviceCaps(dc, 88); // LOGPIXELSX
+        win::ReleaseDC(core::ptr::null_mut(), dc);
+        k.max(96)
+    });
+    v * dpi / 96
+}
+
+/// The size `want` of a `size` frame, made smaller in its own shape where `room` does not hold it.
+fn first_size(size: (i32, i32), want: (i32, i32), room: (i32, i32)) -> (i32, i32) {
+    let w = want.0.min(room.0).min(room.1 * size.0 / size.1.max(1));
+    (w, w * size.1 / size.0.max(1))
+}
+
+/// The corner of a window of this size in the middle of the main screen, above the taskbar.
+/// ponytail: the main screen; the window's own screen if somebody plays on a second one.
+fn middle(w: i32, h: i32) -> (i32, i32) {
+    let room = unsafe { win::GetSystemMetrics(17) }; // SM_CYFULLSCREEN: under a caption, above the taskbar
+    (((screen_size().0 - w) / 2).max(0), ((room - h) / 2).max(0))
+}
+
+/// The main screen's size.
+pub fn screen_size() -> (i32, i32) {
+    unsafe { (win::GetSystemMetrics(0), win::GetSystemMetrics(1)) }
+}
+
+/// Full screen: the picture always fills the screen, whatever size was chosen.
+static FULL: AtomicBool = AtomicBool::new(false);
+
+/// The player's choice of a window size: kept for the next start, and with `now` the window gets it at once.
+pub unsafe fn choose_size(w: i32, h: i32, now: bool) {
+    preferencia::gravar(preferencia::Janela { largura: w, altura: h, maximizada: false, posicao: Some(middle(w, h)) });
+    let hwnd = tela().hwnd as HWND;
+    if now && !hwnd.is_null() && !FULL.load(Relaxed) && !oculto() {
+        if win::IsZoomed(hwnd) != 0 {
+            win::ShowWindow(hwnd, win::SW_RESTORE);
+        }
+        tornar_redimensionavel(hwnd);
+    }
 }
 
 /// O canto superior esquerdo da janela cai numa area visivel (algum monitor ligado)?
@@ -185,6 +271,9 @@ mod preferencia {
         if exe.eq_ignore_ascii_case("cm0102-1080") { "janela.cfg".into() } else { format!("janela_{}.cfg", exe) }
     }
 
+    /// The last word of a file whose sizes are the monitor's own pixels.
+    const REAL: &str = "real";
+
     pub fn interpretar(texto: &str) -> Option<Janela> {
         let mut v = texto.split_whitespace().map(|s| s.parse::<i32>().ok());
         let (largura, altura, maximizada) = (v.next()??, v.next()??, v.next().flatten().unwrap_or(0));
@@ -208,7 +297,13 @@ mod preferencia {
     }
 
     pub fn ler() -> Option<Janela> {
-        de_teste().or_else(|| interpretar(&std::fs::read_to_string(caminho()).ok()?))
+        de_teste().or_else(|| {
+            let text = std::fs::read_to_string(caminho()).ok()?;
+            let j = interpretar(&text)?;
+            // a file from before the game counted in real pixels: the same place and size on the screen
+            let old = |v: i32| if text.contains(REAL) { v } else { super::scaled(v) };
+            Some(Janela { largura: old(j.largura), altura: old(j.altura), posicao: j.posicao.map(|(x, y)| (old(x), old(y))), ..j })
+        })
     }
 
     pub fn gravar(j: Janela) {
@@ -219,8 +314,32 @@ mod preferencia {
         if let Some((x, y)) = j.posicao {
             s += &format!(" {} {}", x, y);
         }
-        let _ = std::fs::write(caminho(), s + "\n");
+        let _ = std::fs::write(caminho(), format!("{s} {REAL}\n"));
     }
+}
+
+/// Whether the last picture shown was the sharp one (`hd`).
+static SHARP: AtomicBool = AtomicBool::new(false);
+
+/// Makes the sharp picture (`hd`) as large as the frame stands in the window, when it is `wanted` and the frame is
+/// enlarged there; true when that changed, and the screen must be drawn again. Only from where a screen starts.
+pub unsafe fn sharp(wanted: bool) -> bool {
+    let (w, h) = crate::hd::frame_size();
+    let hwnd = tela().hwnd as HWND;
+    let mut r = RECT::default();
+    if wanted && w > 0 && !oculto() && !hwnd.is_null() {
+        win::GetClientRect(hwnd, &mut r);
+        if r.right <= 0 {
+            return false; // (minimised)
+        }
+        r = encaixe(r.right, r.bottom, w, h);
+    }
+    let size = (r.right - r.left, r.bottom - r.top);
+    if !crate::hd::resize((size.0 > w && size.1 > h).then_some(size)) {
+        return false;
+    }
+    linha(&format!("apresentacao: {}", crate::hd::picture().map_or("frame as it is".into(), |p| format!("drawn sharp at {} x {}", p.1, p.2))));
+    true
 }
 
 /// Converte a regiao `suja` do quadro e mostra o quadro inteiro na janela.
@@ -242,9 +361,19 @@ pub unsafe fn apresentar(pixels: &[u16], largura: i32, altura: i32, suja: RECT) 
     let x1 = suja.right.clamp(0, largura);
     let y0 = suja.top.clamp(0, altura);
     let y1 = suja.bottom.clamp(0, altura);
+    if crate::hd::is_frame(pixels.as_ptr() as usize) {
+        crate::hd::sync([x0, y0, x1 - 1, y1 - 1]);
+    }
+    let finas = crate::fina::of(pixels);
     for y in y0..y1 {
         let ini = (y * largura) as usize;
         let (orig, dest) = (&pixels[ini..ini + largura as usize], &mut t.convertido[ini..ini + largura as usize]);
+        if let Some(finas) = finas.get(ini..ini + largura as usize) {
+            for x in x0 as usize..x1 as usize {
+                dest[x] = crate::fina::shown(orig[x], finas[x]);
+            }
+            continue;
+        }
         for x in x0 as usize..x1 as usize {
             dest[x] = rgb565_para_32(orig[x]);
         }
@@ -252,9 +381,59 @@ pub unsafe fn apresentar(pixels: &[u16], largura: i32, altura: i32, suja: RECT) 
     desenhar(&mut t, Some(RECT { left: x0, top: y0, right: x1, bottom: y1 }));
 }
 
+/// The game's picture as it was last shown, and how it is on the screen (for a report).
+pub struct Shown {
+    /// 0x00RRGGBB, row by row.
+    pub pixels: Vec<u32>,
+    pub size: (i32, i32),
+    /// The inside of the window, and the part of it the picture takes.
+    pub window: (i32, i32),
+    pub drawn: (i32, i32),
+    /// Drawn at that size, not stretched to it.
+    pub sharp: bool,
+    pub maximised: bool,
+    pub hwnd: usize,
+}
+
+impl Shown {
+    /// How many different colours, and how many of them 16 bits cannot hold.
+    pub fn colours(&self) -> (usize, usize) {
+        let mut c: Vec<u32> = self.pixels.iter().map(|p| p & 0xff_ffff).collect();
+        c.sort_unstable();
+        c.dedup();
+        let coarse = |c: u32| rgb565_para_32(((c >> 8 & 0xf800) | (c >> 5 & 0x7e0) | (c >> 3 & 0x1f)) as u16) & 0xff_ffff == c;
+        (c.len(), c.iter().filter(|&&c| !coarse(c)).count())
+    }
+}
+
+/// None before the first picture.
+pub fn shown_frame() -> Option<Shown> {
+    let t = tela();
+    if t.hwnd == 0 || t.convertido.is_empty() {
+        return None;
+    }
+    let mut r = RECT::default();
+    let maximised = unsafe {
+        win::GetClientRect(t.hwnd as HWND, &mut r);
+        win::IsZoomed(t.hwnd as HWND) != 0
+    };
+    Some(Shown {
+        pixels: t.convertido.clone(),
+        size: (t.largura, t.altura),
+        window: (r.right, r.bottom),
+        drawn: (t.destino.right - t.destino.left, t.destino.bottom - t.destino.top),
+        sharp: SHARP.load(Relaxed),
+        maximised,
+        hwnd: t.hwnd,
+    })
+}
+
 /// Onde o quadro cabe na area cliente: escala proporcional, centralizado.
 fn encaixe(cw: i32, ch: i32, largura: i32, altura: i32) -> RECT {
-    let (dw, dh) = if cw * altura <= ch * largura { (cw, (cw * altura) / largura) } else { ((ch * largura) / altura, ch) };
+    let (mut dw, mut dh) = if cw * altura <= ch * largura { (cw, (cw * altura) / largura) } else { ((ch * largura) / altura, ch) };
+    if dw >= largura && dh >= altura && dw - largura <= largura / 50 {
+        (dw, dh) = (largura, altura); // a few pixels larger: 1:1 and sharp
+    }
     let (ox, oy) = ((cw - dw) / 2, (ch - dh) / 2);
     RECT { left: ox, top: oy, right: ox + dw, bottom: oy + dh }
 }
@@ -300,7 +479,19 @@ unsafe fn desenhar(t: &mut Tela, suja: Option<RECT>) {
         win::PatBlt(hdc, 0, oy, ox, dh, win::BLACKNESS);
         win::PatBlt(hdc, ox + dw, oy, cw - ox - dw, dh, win::BLACKNESS);
     }
-    if dw < largura && dh < altura && reducao_propria() {
+    let sharp = crate::hd::picture().filter(|p| (p.1, p.2) == (dw, dh) && crate::hd::frame_size() == (largura, altura));
+    SHARP.store(sharp.is_some(), Relaxed);
+    if let Some((pixels, ..)) = sharp {
+        use crate::hd::{x, y};
+        let s = suja.unwrap_or(RECT { left: 0, top: 0, right: largura, bottom: altura });
+        // (a pixel of the frame more on each side: what was stretched reaches into its neighbours)
+        let (a, b, c, d) = (x((s.left - 1).max(0)), x((s.right + 1).min(largura)), y((s.top - 1).max(0)), y((s.bottom + 1).min(altura)));
+        let info_s = win::BITMAPINFOHEADER { biWidth: dw, biHeight: -(d - c), ..info };
+        win::StretchDIBits(
+            hdc, ox + a, oy + c, b - a, d - c, a, 0, b - a, d - c,
+            pixels.add((c * dw) as usize) as *const _, &info_s, win::DIB_RGB_COLORS, win::SRCCOPY,
+        );
+    } else if dw < largura && dh < altura && reducao_propria() {
         let (lw, lh, rw, rh) = (largura as usize, altura as usize, dw as usize, dh as usize);
         let mut regiao = suja.unwrap_or(RECT { left: 0, top: 0, right: largura, bottom: altura });
         if t.reduzido.as_ref().map_or(true, |r| r.origem != (lw, lh) || r.destino != (rw, rh)) {
@@ -417,12 +608,22 @@ mod testes {
     }
 
     #[test]
+    fn first_window_size() {
+        assert_eq!(first_size((1920, 1080), (2400, 1350), (2550, 1370)), (2400, 1350)); // 2560 x 1440 at 125%
+        assert_eq!(first_size((1920, 1080), (2880, 1620), (2550, 1370)), (2435, 1369)); // ... at 150%: does not fit
+        assert_eq!(first_size((1920, 1080), (2880, 1620), (2550, 1530)), (2550, 1434)); // 2560 x 1600
+        assert_eq!(first_size((0, 0), (0, 0), (2550, 1370)), (0, 0));
+    }
+
+    #[test]
     fn preferencia_da_janela() {
         use preferencia::{interpretar, Janela};
         assert_eq!(interpretar("1200 900 0\n"), Some(Janela { largura: 1200, altura: 900, maximizada: false, posicao: None }));
         assert_eq!(interpretar("1200 900 1"), Some(Janela { largura: 1200, altura: 900, maximizada: true, posicao: None }));
         assert_eq!(interpretar("1200 900"), Some(Janela { largura: 1200, altura: 900, maximizada: false, posicao: None }));
         assert_eq!(interpretar("1199 699 0 -8 120"), Some(Janela { largura: 1199, altura: 699, maximizada: false, posicao: Some((-8, 120)) }));
+        assert_eq!(interpretar("1200 900 0 5 6 real\n"), Some(Janela { largura: 1200, altura: 900, maximizada: false, posicao: Some((5, 6)) }));
+        assert_eq!(interpretar("1200 900 1 real\n"), Some(Janela { largura: 1200, altura: 900, maximizada: true, posicao: None }));
         assert_eq!(interpretar("100 900 0"), None); // menor que o minimo
         assert_eq!(interpretar("lixo"), None);
         assert_eq!(interpretar(""), None);

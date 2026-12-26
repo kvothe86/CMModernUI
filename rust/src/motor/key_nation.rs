@@ -339,13 +339,14 @@ pub(crate) unsafe extern "C" fn compare_key_nation_number_active_entries() -> u3
 /// by the menu bar (0x75db00, every time it is built), the manager, search, setup and transfer screens.
 /// Original: `key_nation_sorted_order` (0x66a0c0, key_nation.cpp, cdecl).
 pub(crate) unsafe extern "C" fn key_nation_sorted_order(use_short: u32) -> usize {
-    for k in 0..0x23u8 {
-        write_u8(0xb63d38 + k as usize, k); // the static index array
+    let order = 0xb63d38;
+    for k in 0..0x23 as u8 {
+        write_u8(order + k as usize, k); // the static index array
     }
     write_u32(0xb63d5c, use_short); // the flag of the comparison
     covered!("sx12_2 key nation order");
-    exe::crt_qsort(0xb63d38usize, 0x23, 1, 0x66a100usize); // sx12_2: key_nation_compare_entries
-    0xb63d38
+    exe::crt_qsort(order, 0x23 as u32 as _, 1, 0x66a100usize); // sx12_2: key_nation_compare_entries
+    order
 }
 
 /// Orders the three world rows first by their index, then those of the continents by the continent's name, then the
@@ -986,14 +987,14 @@ pub(crate) unsafe extern "C" fn compare_key_nation_extra_division_name(nation: u
 /// `atexit`.
 /// Original: `key_nation_static_init` (0x6670b0, key_nation.cpp, cdecl).
 pub(crate) unsafe extern "C" fn key_nation_static_init() {
-    exe::crt_vector_constructor_iterator(G_LEAGUE_TABLE, 72, 0x23, 0x667100usize, 0x5a53c0usize); // KEY_NATION::KEY_NATION, the empty destructor
+    exe::crt_vector_constructor_iterator(0xb63d60, 72, 0x23 as _, 0x667100usize, 0x5a53c0usize); // KEY_NATION::KEY_NATION, the empty destructor
     exe::crt_atexit(0x6670e0usize); // key_nation_static_destroy
 }
 
 /// Destroys the 35 static key nation entries at program exit (the vector iterator with the empty destructor).
 /// Original: `key_nation_static_destroy` (0x6670e0, key_nation.cpp, cdecl).
 pub(crate) unsafe extern "C" fn key_nation_static_destroy() {
-    exe::crt_vector_destructor_iterator(G_LEAGUE_TABLE, 72, 0x23, 0x5a53c0usize);
+    exe::crt_vector_destructor_iterator(0xb63d60, 72, 0x23 as _, 0x5a53c0usize);
 }
 
 /// Deletes the competitions of every key nation row: each row's comp objects (+0x10, +0xc of them) are deleted by their

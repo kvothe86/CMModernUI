@@ -47,6 +47,7 @@
 use crate::comparison::{Scoreboard, TestRng};
 use crate::detours::{self, Prologue};
 use crate::registro::linha;
+pub(crate) use crate::options::{on, Opt};
 pub(crate) use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU8, AtomicUsize, Ordering::Relaxed};
 
 /// Builds the tables of the hooked routines from one line per routine (the four used to be separate arrays aligned
@@ -8080,6 +8081,9 @@ pub(crate) use self::events::*;
 #[path = "motor/exe_calls.rs"]
 pub(crate) mod exe_calls;
 pub(crate) use self::exe_calls::*;
+#[path = "motor/by_address.rs"]
+pub(crate) mod by_address_calls;
+pub(crate) use self::by_address_calls::*;
 #[path = "motor/exe_fns.rs"]
 pub(crate) mod exe_fns;
 pub(crate) use self::exe_fns::*;
@@ -8113,6 +8117,125 @@ pub(crate) use self::globals::*;
 #[path = "motor/gui_utils.rs"]
 pub(crate) mod gui_utils;
 pub(crate) use self::gui_utils::*;
+#[path = "motor/look.rs"]
+pub(crate) mod look;
+pub(crate) use self::look::*;
+#[path = "motor/crests.rs"]
+pub(crate) mod crests;
+pub(crate) use self::crests::*;
+#[path = "motor/bars.rs"]
+pub(crate) mod bars;
+pub(crate) use self::bars::*;
+#[path = "motor/profile_strip.rs"]
+pub(crate) mod profile_strip;
+pub(crate) use self::profile_strip::*;
+#[path = "motor/profile_past.rs"]
+pub(crate) mod profile_past;
+pub(crate) use self::profile_past::*;
+#[path = "motor/manager_profile.rs"]
+pub(crate) mod manager_profile;
+pub(crate) use self::manager_profile::*;
+#[path = "motor/assistant.rs"]
+pub(crate) mod assistant;
+pub(crate) use self::assistant::*;
+#[path = "motor/cmui.rs"]
+pub(crate) mod cmui;
+#[path = "motor/canvas.rs"]
+pub(crate) mod canvas;
+#[path = "motor/side_files.rs"]
+pub(crate) mod side_files;
+#[path = "motor/challenge/mod.rs"]
+pub(crate) mod challenge;
+pub(crate) use self::challenge::{challenge_button, challenge_open, challenge_picture, CHALLENGE_OPEN};
+#[path = "motor/ai_coach.rs"]
+pub(crate) mod ai_coach;
+pub(crate) use self::ai_coach::{coach_button, coach_open, coach_picture, COACH_OPEN};
+#[path = "motor/ability_view.rs"]
+pub(crate) mod ability_view;
+#[path = "motor/own_news/mod.rs"]
+pub(crate) mod own_news;
+pub(crate) use self::own_news::own_news_picture;
+#[path = "motor/cup_draw.rs"]
+pub(crate) mod cup_draw;
+pub(crate) use self::cup_draw::cup_draw_picture;
+#[path = "motor/ceefax.rs"]
+pub(crate) mod ceefax;
+pub(crate) use self::ceefax::ceefax_picture;
+#[path = "motor/pl_report.rs"]
+pub(crate) mod pl_report;
+pub(crate) use self::pl_report::pl_report_picture;
+#[path = "motor/report.rs"]
+pub(crate) mod report;
+#[path = "motor/save_image.rs"]
+pub(crate) mod save_image;
+#[path = "motor/comp_pages.rs"]
+pub(crate) mod comp_pages;
+pub(crate) use self::comp_pages::comp_pages_picture;
+#[path = "motor/dashboard.rs"]
+pub(crate) mod dashboard;
+pub(crate) use self::dashboard::{dashboard_button, dashboard_open, dashboard_picture, DASHBOARD_ACTION};
+#[path = "motor/kits.rs"]
+pub(crate) mod kits;
+pub(crate) use self::kits::{kits_on_pitch, kits_open, kits_picture, kits_shirt};
+#[path = "motor/sponsor.rs"]
+pub(crate) mod sponsor;
+#[path = "motor/stadium.rs"]
+pub(crate) mod stadium_page;
+pub(crate) use self::stadium_page::{stadium_open, stadium_picture};
+#[path = "motor/shop.rs"]
+pub(crate) mod shop;
+#[path = "motor/club_band.rs"]
+pub(crate) mod club_band;
+#[path = "motor/scout_report.rs"]
+pub(crate) mod scout_page;
+#[path = "motor/national_pool.rs"]
+pub(crate) mod national_pool;
+#[path = "motor/team_report.rs"]
+pub(crate) mod team_report;
+pub(crate) use self::team_report::*;
+#[path = "motor/lineups.rs"]
+pub(crate) mod lineups;
+pub(crate) use self::lineups::*;
+#[path = "motor/player_score.rs"]
+pub(crate) mod player_score;
+pub(crate) use self::player_score::*;
+#[path = "motor/scout_stars.rs"]
+pub(crate) mod scout_stars;
+pub(crate) use self::scout_stars::*;
+#[path = "motor/match_card.rs"]
+pub(crate) mod match_card;
+pub(crate) use self::match_card::*;
+#[path = "motor/next_match.rs"]
+pub(crate) mod next_match;
+#[path = "motor/match_page.rs"]
+pub(crate) mod match_page;
+pub(crate) use self::match_page::*;
+#[path = "motor/tactics_page.rs"]
+pub(crate) mod tactics_page;
+pub(crate) use self::tactics_page::*;
+#[path = "motor/compare_page.rs"]
+pub(crate) mod compare_page;
+pub(crate) use self::compare_page::*;
+#[path = "motor/drawings.rs"]
+pub(crate) mod drawings;
+pub(crate) use self::drawings::*;
+#[path = "motor/inbox.rs"]
+pub(crate) mod inbox;
+pub(crate) use self::inbox::*;
+#[path = "motor/news_story.rs"]
+pub(crate) mod news_story;
+#[path = "motor/news_facts.rs"]
+pub(crate) mod news_facts;
+#[path = "motor/hotkeys.rs"]
+pub(crate) mod hotkeys;
+#[path = "motor/hover.rs"]
+pub(crate) mod hover;
+#[path = "motor/squad_table.rs"]
+pub(crate) mod squad_table;
+pub(crate) use self::squad_table::*;
+#[path = "motor/profile_panels.rs"]
+pub(crate) mod profile_panels;
+pub(crate) use self::profile_panels::*;
 #[path = "motor/guio.rs"]
 pub(crate) mod guio_cpp;
 pub(crate) use self::guio_cpp::*;
@@ -24958,8 +25081,11 @@ pub unsafe fn instalar(comparando: bool) {
     let rust = rust_table();
     let comp = compare_table();
     let nomes = NAMES;
+    // diagnosis: CM_SEM_FAIXAS=a-b,c-d (hex) leaves the routines at those addresses with the exe's own code
+    let ranges: Vec<(usize, usize)> = std::env::var("CM_SEM_FAIXAS").unwrap_or_default().split(',')
+        .filter_map(|r| r.split_once('-')).filter_map(|(a, b)| Some((usize::from_str_radix(a, 16).ok()?, usize::from_str_radix(b, 16).ok()?))).collect();
     for i in 0..N {
-        if SEM_ROTINAS.contains(&nomes[i]) {
+        if SEM_ROTINAS.contains(&nomes[i]) || ranges.iter().any(|r| (r.0..=r.1).contains(&PROLOGOS[i].address)) {
             // the original through the same pass-through detour as original mode (same private stack)
             linha(&format!("engine: {} stays with the original (SEM_ROTINAS)", nomes[i]));
             detours::hook(nomes[i], &PROLOGOS[i], detours::PASSTHROUGH);

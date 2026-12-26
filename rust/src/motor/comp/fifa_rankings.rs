@@ -576,6 +576,10 @@ pub(crate) unsafe extern "thiscall" fn new_file_llist(this: usize, path: usize, 
 /// Original: `FILE_LLIST::add_node` (0x58e340, file_llist.cpp, thiscall, ret 0xc).
 pub(crate) unsafe extern "thiscall" fn file_llist_add_node(this: usize, first: *mut i32, last: *mut i32, record: usize) {
     let (path, size) = (read_usize(this), read_u32(this + 4));
+    if let Some((f, l)) = crate::history_files::add(&c_string_bytes(path), *first, *last, core::slice::from_raw_parts(record as *const u8, size as usize)) {
+        (*first, *last) = (f, l);
+        return;
+    }
     let ds = FILE_LLIST_DISK_SPACE;
     if *first == -1 && *last == -1 {
         let f = exe::crt_fopen(path, 0x9c79b0); // "ab"
@@ -830,6 +834,13 @@ pub(crate) unsafe extern "thiscall" fn file_llist_get_nodes(this: usize, first: 
         exe::crt_free(buf);
         0
     };
+    if let Some(records) = crate::history_files::chain(&c_string_bytes(read_usize(this)), size as usize, first, last) {
+        for r in &records {
+            exe::llist_add_tail(list, r.as_ptr() as usize, size & 0xffff);
+        }
+        exe::crt_free(buf);
+        return list;
+    }
     let f = exe::crt_fopen(read_usize(this), 0x98f928); // "rb"
     if f == 0 {
         file_llist_fail(0x22a, 0x9c79e4, FILE_LLIST_DISK_IO, 0); // "Could not open file"

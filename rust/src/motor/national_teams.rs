@@ -466,11 +466,10 @@ pub(crate) unsafe extern "thiscall" fn national_teams_collect_fixture_opponents(
     let (a3, a4) = day_year(p2);
     (exe::fixture_manager_find_fixtures(read_usize(G_FIXTURE_MANAGER), a1, a2, a3, a4, read_usize(national_team.addr()) as u32, l, (-1) as i32 as u32, (-2) as i32 as u32, cell as u32) as u32);
     l.set_cursor(l.head());
-    let finais = [KEY_CLUB_COMP_FIFA_WORLD_CUP, KEY_CLUB_COMP_FOOTBALL_TOURNAMENT_OF_THE_OLYMPIC_GAMES, KEY_CLUB_COMP_EUROPEAN_FOOTBALL_CHAMPIONSHIP, KEY_CLUB_COMP_COPA_AMERICA, KEY_CLUB_COMP_AFRICAN_CUP_OF_NATIONS, KEY_CLUB_COMP_ASIAN_CUP, KEY_CLUB_COMP_OCEANIA_NATIONS_CUP, KEY_CLUB_COMP_FOOTBALL_TOURNAMENT_OF_THE_ASIAN_GAMES, KEY_CLUB_COMP_CONFEDERATIONS_CUP];
     let mut item = exe::llist_get_next(l);
     while item != 0 {
         let c = read_usize(item + fixture::COMPETITION);
-        if c == 0 || !finais.iter().any(|&k| read_usize(c) == read_usize(k)) {
+        if c == 0 || !is_major_finals(read_u32(c)) {
             if read_usize(read_usize(item + fixture::HOME_CLUB) + club::NATION) == national_team.nation().addr() {
                 por(item + fixture::AWAY_CLUB);
             } else {
@@ -1109,12 +1108,11 @@ pub(crate) unsafe extern "thiscall" fn get_international_duty_club(this: usize, 
         }
         let conv = Llist(read_usize(this));
         if !conv.is_null() && without_bit == 0 {
-            conv.set_cursor(conv.head());
-            loop {
-                let e = exe::llist_get_next(read_usize(this));
-                if e == 0 {
-                    break;
-                }
+            // (a place of its own: matches played at once read this list)
+            let mut node = conv.head();
+            while node != 0 {
+                let e = read_usize(node + llist_node::DATA);
+                node = read_usize(node + llist_node::NEXT);
                 if read_usize(e) != read_usize(player.national_job().addr()) {
                     continue;
                 }
@@ -3055,11 +3053,7 @@ pub(crate) unsafe extern "stdcall" fn national_team_ages(comp: usize, kind: i8, 
     if !comp.is_null() {
         let c = comp.competition();
         if !c.is_null() {
-            let id = read_i32(c.addr());
-            if [KEY_CLUB_COMP_FIFA_WORLD_CUP, KEY_CLUB_COMP_FOOTBALL_TOURNAMENT_OF_THE_OLYMPIC_GAMES, KEY_CLUB_COMP_EUROPEAN_FOOTBALL_CHAMPIONSHIP, KEY_CLUB_COMP_COPA_AMERICA, KEY_CLUB_COMP_AFRICAN_CUP_OF_NATIONS, KEY_CLUB_COMP_ASIAN_CUP, KEY_CLUB_COMP_OCEANIA_NATIONS_CUP, KEY_CLUB_COMP_FOOTBALL_TOURNAMENT_OF_THE_ASIAN_GAMES, KEY_CLUB_COMP_CONFEDERATIONS_CUP]
-                .iter()
-                .any(|&a| read_i32(a) == id)
-            {
+            if is_major_finals(read_u32(c.addr())) {
                 *minimum = 0x17;
                 *maxima = 0x17;
                 return;
@@ -4288,7 +4282,8 @@ pub(crate) unsafe fn write_call_up_body(out: usize, team: Club, club_: Club, sec
     opponents: i8, clubs: &[Club; 3], team_name: &[u8; 100], versus: &[u8; 300]) {
     let fmt = news_text_format();
     let tg = team.short_gender_name() as i8 as i32;
-    let og = clubs[0].short_gender_name() as i8 as i32;
+    // read only with one opponent: with none, or four and more, there is no first opponent to read
+    let og = if opponents == 1 { clubs[0].short_gender_name() as i8 as i32 } else { 0 };
     let (tn, vs) = (team_name.as_ptr() as usize, versus.as_ptr() as usize);
     let n = |k: usize| p.names[k].as_ptr() as usize;
     match count {

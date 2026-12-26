@@ -270,6 +270,7 @@ pub(crate) unsafe fn llist_item_bytes(node: LlistNode) -> Vec<u8> {
 /// Original: `main_window_proc` (0x68d630, main.cpp, stdcall, ret 0x10).
 pub(crate) unsafe extern "stdcall" fn main_window_proc(hwnd: usize, msg: u32, wparam: u32, lparam: u32) -> i32 {
     use main_window::*;
+    hotkeys::window_message(msg, wparam, lparam);
     match msg {
         WM_ACTIVATE | WM_ACTIVATEAPP => main_window_activate(hwnd, msg, wparam),
         WM_PAINT => main_window_paint(),
@@ -278,6 +279,8 @@ pub(crate) unsafe extern "stdcall" fn main_window_proc(hwnd: usize, msg: u32, wp
             store_window_input(msg, wparam, lparam);
             let key = match wparam {
                 0x21 => Some(3), // Page Up
+                // (slot 0, the screen of the window: a message can come while the current slot is another or none)
+                0x22 if hotkeys::instant_result(read_usize(G_SCREEN_MANAGER + screen_manager::DISPLAY)).is_some() => None,
                 0x22 => Some(2), // Page Down
                 0x23 => Some(4), // End
                 0x24 => Some(5), // Home
@@ -296,6 +299,7 @@ pub(crate) unsafe extern "stdcall" fn main_window_proc(hwnd: usize, msg: u32, wp
                 let up = notches > 0;
                 let count = if up { notches as i32 } else { -(notches as i32) };
                 screen_manager_press_scrollbar_key(G_SCREEN_MANAGER, up as u32, count as u32); // sx13_4: up for a positive delta
+                super::ai_coach::coach_wheel(notches as i32);
             }
             return 1;
         }

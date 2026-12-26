@@ -2054,6 +2054,7 @@ pub(crate) unsafe extern "thiscall" fn add_weekly_merchandising_income(this: usi
     covered!("cpv_5 merchandising");
     let r = friendly_random(0xb); // cpv5: the merchandising random draw
     let v = ftol((r + 0x5f).wrapping_mul(base) as f64 * read_f64(rdata::F64_0_01));
+    let v = v.wrapping_add(crate::motor::shop::extra(club.addr(), v)); // (option `Stadium`)
     let fin = fin_prm_club_finance(this, club);
     add_to_i32(fin + finance::SEASON_MERCHANDISING, v);
     add_to_i32(fin + finance::MONTH_MERCHANDISING, v);
@@ -3220,7 +3221,10 @@ pub(crate) unsafe fn transfer_budget_64(fin: usize, player: usize, add_listed: u
             }
             let small = club.plc() != 0 || nation.is_null()
                 || [KEY_NATION_SWEDEN, KEY_NATION_NORWAY, KEY_NATION_UNITED_STATES, KEY_NATION_PORTUGAL, KEY_NATION_DENMARK, KEY_NATION_FINLAND, KEY_NATION_SCOTLAND, KEY_NATION_TURKEY, KEY_NATION_GERMANY].iter().any(|&g| is(g));
-            let (floor, top) = if !nation.is_null() && !is(KEY_NATION_GERMANY) { (10_000_000, 40_000_000) } else { (15_000_000, 35_000_000) };
+            let fair = on(Opt::NoCountryBias);
+            // the option: no small-market ceiling, Germany's floor as the others'
+            let small = small && !fair;
+            let (floor, top) = if !nation.is_null() && (fair || !is(KEY_NATION_GERMANY)) { (10_000_000, 40_000_000) } else { (15_000_000, 35_000_000) };
             // fix (DEFEITOS_DO_ORIGINAL 0x599135): the original takes the floor "balance - 10 million" in 32 bits
             // (mov ecx,[eax]; sub ecx,0x989680): above ~2.157 billion it went negative and the budget fell to ~1/10
             if cap < balance.wrapping_sub(floor) {
@@ -3263,14 +3267,17 @@ pub(crate) unsafe fn transfer_budget_64(fin: usize, player: usize, add_listed: u
     let keep = |b: i64, above: i64, part: f64, base: usize| -> i64 {
         if b > above { ftol_i64(b.wrapping_sub(above) as f64 * part + read_f64(base)) } else { b }
     };
-    if [KEY_NATION_SWEDEN, KEY_NATION_NORWAY, KEY_NATION_DENMARK, KEY_NATION_WALES, KEY_NATION_UNITED_STATES, KEY_NATION_FINLAND, KEY_NATION_REPUBLIC_OF_IRELAND, KEY_NATION_NORTHERN_IRELAND, KEY_NATION_ARGENTINA].iter().any(|&g| is(g)) {
+    if on(Opt::SmarterLoans) && crate::tweaks::mercado::sem_teto_nacao() {
+        // the tweak's `budget_caps = off` (0x599307): no scaling by country
+    } else if [KEY_NATION_SWEDEN, KEY_NATION_NORWAY, KEY_NATION_DENMARK, KEY_NATION_WALES, KEY_NATION_UNITED_STATES, KEY_NATION_FINLAND, KEY_NATION_REPUBLIC_OF_IRELAND, KEY_NATION_NORTHERN_IRELAND, KEY_NATION_ARGENTINA].iter().any(|&g| is(g))
+        && !(on(Opt::NoCountryBias) && is(KEY_NATION_DENMARK)) {
         covered!("mka_1 small market");
         budget = keep(budget / 2, 2_500_000, read_f64(rdata::F64_0_1), 0x96a650);
     } else if is(KEY_NATION_BELGIUM) || is(KEY_NATION_PORTUGAL) {
         budget = keep(budget, 15_000_000, read_f64(rdata::F64_0_25), 0x96a630);
     } else if is(KEY_NATION_BRAZIL) {
         budget = keep(budget, 2_500_000, read_f64(rdata::F64_0_25), 0x96a650);
-    } else if is(KEY_NATION_GERMANY) || is(KEY_NATION_FRANCE) || is(KEY_NATION_SCOTLAND) || is(KEY_NATION_HOLLAND) {
+    } else if !on(Opt::NoCountryBias) && (is(KEY_NATION_GERMANY) || is(KEY_NATION_FRANCE) || is(KEY_NATION_SCOTLAND) || is(KEY_NATION_HOLLAND)) {
         budget = keep(budget, 17_500_000, read_f64(rdata::F64_0_25), 0x96a638);
     }
     if player == 0 || fog == 0 || read_u8(G_ATTRIBUTE_MASKING_ENABLED) == 0 || read_usize(G_FOG_OF_WAR) == 0

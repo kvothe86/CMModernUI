@@ -176,6 +176,7 @@ pub(crate) unsafe extern "thiscall" fn pick_day_match(day: usize) -> u32 {
 /// to 2 and starts again from the beginning; otherwise `match_day_fields::CURRENT_MATCH` = -2 and returns 0.
 /// Original: `start_next_match` (0x6b5a70, match_day.cpp, thiscall).
 pub(crate) unsafe extern "thiscall" fn start_next_match(day: usize) -> u32 {
+    grow_human_managers();
     let read = |o: usize| read_i32(day + o);
     let por = |o: usize, v: i32| write_i32(day + o, v);
     let u = |p: usize, o: usize| read_usize(p + o);
@@ -639,7 +640,9 @@ pub(crate) unsafe extern "thiscall" fn play_the_day(day: usize) -> u32 {
                 }
             }
         };
-        let at_once = crate::parallel::matches_on() && !rede();
+        // `rede` is not a network: it is the setup file's ENABLE_MATCH_ENGINE, 1 in every normal game. With `!rede()` here
+        // only the simulations played at once, and every real career played its matches one by one.
+        let at_once = crate::parallel::matches_on();
         let blocks = if at_once { parallel_fixture_blocks() } else { 0 };
         let mut queue: Vec<(usize, u32, crate::rng::Stream)> = Vec::new();
         *(G_MOUSE_LEFT_BUTTON_DOWN as *mut u32) = 0;
@@ -672,6 +675,7 @@ pub(crate) unsafe extern "thiscall" fn play_the_day(day: usize) -> u32 {
             if read_i8(p + day_match::HOME_GOALS) == -1 && u(p, day_match::ENGINE) == 0 {
                 let with_human = human(u(p, day_match::HOME_CLUB), 0, b(p, day_match::HOME_SIDE_MARK) as u32, 0, 0) != 0 || human(u(p, day_match::AWAY_CLUB), 0, b(p, day_match::AWAY_SIDE_MARK) as u32, 0, 0) != 0;
                 if with_human && rede() {
+                    play_queue(day, &mut queue, &mut finish);
                     exe::match_day_step_background_match(day, 1);
                     *(G_MATCH_DAY_PLAYING_FLAG as *mut u32) = 0;
                     covered!("networked human restarts");
@@ -719,6 +723,7 @@ pub(crate) unsafe extern "thiscall" fn play_the_day(day: usize) -> u32 {
         exe::set_cursor_mode(hour);
         exe::match_day_step_background_match(day, 1);
         *(G_MATCH_DAY_PLAYING_FLAG as *mut u32) = 0;
+        crate::competition_log::watch_tables("before the results", None);
         let mut k = 0i32;
         while k < read(match_day_fields::MATCH_COUNT) {
             let p = fixture(k);
@@ -727,6 +732,7 @@ pub(crate) unsafe extern "thiscall" fn play_the_day(day: usize) -> u32 {
                     show_error_at(0xa15708, 0x3fb);
                 } else {
                     crate::timed!("match: apply result", exe::match_day_apply_match_result(day, p));
+                    crate::competition_log::watch_tables("after a result", Some((u(p, day_match::HOME_CLUB), u(p, day_match::AWAY_CLUB))));
                     crate::competition_log::record(u(p, day_match::COMPETITION), u(p, day_match::HOME_CLUB), u(p, day_match::AWAY_CLUB),
                         (read_i8(p + day_match::FIXTURE_COPY + fixture::HOME_GOALS), read_i8(p + day_match::FIXTURE_COPY + fixture::AWAY_GOALS)));
                     covered!("match_wrap_up");
@@ -1130,7 +1136,7 @@ pub(crate) unsafe extern "C" fn match_without_human(fixture: usize) -> u32 {
         return if w(c2.addr() + club::REPUTATION) + w(c1.addr() + club::REPUTATION) > 0x2ee0 { 0 } else { final_() };
     }
     let mut x = (exe::comp_active_key_nation_of_fixture(((fixture.competition().addr() as i32) as u32) as u32 as usize, fixture) as u32) as u8;
-    if let Some(k) = (0xb63d74usize..G_KEY_NATION_ACTIVE_SLOT_LOOP_END).step_by(0x48).position(|e| *(e as *const u8) == x) {
+    if let Some(k) = (0xb63d74..0xb64738 + 0x14).step_by(0x48).position(|e| *(e as *const u8) == x) {
         x = k as u8;
     }
     if x == 0 || x == 1 {
@@ -1611,9 +1617,28 @@ pub(crate) unsafe extern "thiscall" fn network_step(day: usize, p: usize) -> u32
         }
         0u32
     };
+    // with no other match being played behind it, a line on its time or a paused match needs no whole processor core
+    // (not at the fast speeds, whose lines are short)
+    // (`p` 0 comes on every pass of the screen loop, also beside a match on the screen: it waits only without one)
+    static PLAYED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let now = exe::utils_get_time_ms();
+    let wait = || {
+        let current = read_i32(day + match_day_fields::CURRENT_MATCH);
+        let behind = current >= 0 && u(u(day, match_day_fields::MATCHES) + current as usize * 0x69, day_match::ENGINE) != 0;
+        let slow = if p == 0 {
+            now.wrapping_sub(PLAYED.load(std::sync::atomic::Ordering::Relaxed)) > 100
+        } else {
+            read_u8(u(u(p, day_match::ENGINE), engine::COMMENTATOR) + match_events_fields::COMMENTARY_SPEED) > 0x14
+        };
+        if !behind && slow && !crate::simulation::clock_on() {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        follow()
+    };
     if p == 0 {
-        return follow();
+        return wait();
     }
+    PLAYED.store(now, std::sync::atomic::Ordering::Relaxed);
     let pl = u(p, day_match::SCOREBOARD);
     covered!("step_towards in network");
     let engine = Engine(u(p, day_match::ENGINE));
@@ -1645,14 +1670,14 @@ pub(crate) unsafe extern "thiscall" fn network_step(day: usize, p: usize) -> u32
         return 1;
     }
     if read_u8(pl + match_spectators::COUNT) != 0 {
-        return follow();
+        return wait();
     }
     if *state & update_flags::EVENT_PENDING != 0 && exe::match_events_is_line_finished(u(engine.addr(), engine::COMMENTATOR), pl + 5) == 0 {
-        return follow();
+        return wait();
     }
-    let espera = if read_u8(u(engine.addr(), engine::COMMENTATOR) + match_events_fields::COMMENTARY_SPEED) == 0x14 { 0 } else { u(pl, 0x109) as u32 };
+    let espera = if read_u8(u(engine.addr(), engine::COMMENTATOR) + match_events_fields::COMMENTARY_SPEED) <= 0x14 { 0 } else { u(pl, 0x109) as u32 };
     if exe::utils_get_time_ms() < (u(pl, 0x10d) as u32).wrapping_add(espera) {
-        return follow();
+        return wait();
     }
     if *state & update_flags::EVENT_PENDING != 0 {
         let ev = exe::match_events_get_next_event(u(engine.addr(), engine::COMMENTATOR), 0);
@@ -1664,7 +1689,7 @@ pub(crate) unsafe extern "thiscall" fn network_step(day: usize, p: usize) -> u32
     }
     if u(pl, 0x111) != 0 {
         por(pl, 0x115, 0);
-        let r = (exe::cm3_match_engine_run_match_steps(engine, 1) as u32) as u8;
+        let r = live_match_step(engine.addr());
         write_u8(p + day_match::STATE, r);
         if r == 2 || r == 8 {
             *((day + match_day_fields::FINISHED_COUNT) as *mut i32) += 1;

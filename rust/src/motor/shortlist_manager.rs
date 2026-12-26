@@ -318,7 +318,8 @@ pub(crate) unsafe extern "thiscall" fn make_club_bids(this: usize, club: usize) 
                 continue;
             }
             covered!("cqe_3 loan draw");
-            let r1 = exe::utils_random(club.reputation() as i32 / 10); // cqe3: the loan random draw
+            let share = if on(Opt::SmarterLoans) { club.reputation() as i32 * 2 / (5 << crate::tweaks::mercado::C.pedido_div) } else { club.reputation() as i32 / 10 };
+            let r1 = exe::utils_random(share); // cqe3: the loan random draw
             let r2 = exe::utils_random(read_usize(slot(shortlist_slot::PRICE)) as i32);
             if r2 <= r1 {
                 let r1 = exe::utils_random((club.reputation() as i32).wrapping_shl(1));
@@ -514,6 +515,13 @@ pub(crate) unsafe fn language_fluency_factor(p1: Staff, club: Club, s: i16) -> (
 /// the comments.
 /// Original: `Shortlist_Manager::staff_interest_in_joining_club` (0x846920, shortlist_manager.cpp, thiscall, ret 0x18).
 pub(crate) unsafe extern "thiscall" fn staff_interest_in_joining_club(this: usize, p1: usize, p2: usize, p3: u32, p4: u32, p5: u32, p6: *mut u32) -> f64 {
+    let v = staff_interest_in_joining(this, p1, p2, p3, p4, p5, p6);
+    if on(Opt::SmarterLoans) { crate::tweaks::mercado::vontade(v, p1, p2, p4) } else { v }
+}
+
+/// The interest itself, without the loan rules on top.
+#[allow(clippy::too_many_arguments)]
+unsafe fn staff_interest_in_joining(this: usize, p1: usize, p2: usize, p3: u32, p4: u32, p5: u32, p6: *mut u32) -> f64 {
     let p1 = Staff(p1);
     let p2 = Club(p2);
     let zero = read_f64(rdata::F64_0);
@@ -987,7 +995,7 @@ pub(crate) unsafe extern "thiscall" fn staff_interest_in_joining_club(this: usiz
         e8 = ftol(w as f64 * read_f64(rdata::F64_1_5) - read_f64(rdata::F64_5000));
         if p2.nation().addr() != 0 {
             let (m, f) = language_fluency_factor(p1, p2, e8 as i16);
-            if age < 0x12 && f < read_f64(rdata::F64_5) && p1.nation().continent() != p2.nation().continent() {
+            if age < 0x12 && !on(Opt::YoungstersAcceptOffers) && f < read_f64(rdata::F64_5) && p1.nation().continent() != p2.nation().continent() {
                 return zero;
             }
             f8 = m * f8;
@@ -1549,7 +1557,6 @@ pub(crate) fn count_hot_branch(n: &core::sync::atomic::AtomicU32, name: &'static
 }
 
 pub(crate) static BRANCH_BOSMAN: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
-pub(crate) static HOT_BRANCH_BAND: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 pub(crate) static FAR_BAND_HITS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 
 /// Tells whether the club takes the player by paying the compensation: outside the FIFA protected period, if the fee is
@@ -1569,50 +1576,64 @@ pub(crate) static FAR_BAND_HITS: core::sync::atomic::AtomicU32 = core::sync::ato
 /// 0.8 / 0.9 exceeds the price (`.price()`); 9-14 → 1; above, 0.
 /// Original: `shortlist_manager_is_compensation_deal` (0x84b6f0, shortlist_manager.cpp, thiscall).
 pub(crate) unsafe extern "thiscall" fn shortlist_manager_is_compensation_deal(this: usize, slot: usize, contract: usize, club: usize, taxa: *mut i32) -> u32 {
-    let slot = ShortlistSlot(slot);
-    let contract = Contract(contract);
     let _ = this;
     *taxa = 0;
-    if contract.is_null() || slot.is_null() || contract.leaving_on_bosman() != 0 {
+    if slot == 0 {
         return 1;
     }
-    let person = |c: usize| read_usize(G_STAFF_TABLE).wrapping_add(read_usize(c).wrapping_mul(staff::SIZE));
-    // 0x868210: push 0; push 0; push club; mov ecx, contract -> thiscall; 0x8d0780 and 0x8d0a70: mov ecx, [0xde1f54]
-    // before the pushes (the copy passes ecx like the original; both only read the stack, ret 0xc and ret 4); 0x867d30: mov
-    // ecx, contrato -> thiscall
+    let (fee, terms) = compensation_terms(Contract(contract), club);
+    *taxa = fee;
+    terms.holds(ShortlistSlot(slot)) as u32
+}
+
+/// The part of `shortlist_manager_is_compensation_deal` that is the same for every slot of the club: the answer, or the
+/// factor its valuation is taken at.
+enum CompensationTerms {
+    Answer(bool),
+    Factor(f64),
+}
+
+impl CompensationTerms {
+    unsafe fn holds(&self, slot: ShortlistSlot) -> bool {
+        match *self {
+            Self::Answer(yes) => yes,
+            // fild [place+0xb]; fild [place+3]; fmul factor; fcompp: 1 if +3 × factor exceeds +0xb (double precision)
+            Self::Factor(factor) => slot.valuation() as f64 * factor > slot.price() as f64,
+        }
+    }
+}
+
+/// The fee and the terms for the player of this contract and this club. Reads only.
+unsafe fn compensation_terms(contract: Contract, club: usize) -> (i32, CompensationTerms) {
+    use CompensationTerms::*;
+    if contract.is_null() || contract.leaving_on_bosman() != 0 {
+        return (0, Answer(true));
+    }
+    let person = read_usize(G_STAFF_TABLE).wrapping_add(read_usize(contract.addr()).wrapping_mul(staff::SIZE));
     let manager = read_usize(G_TRANSFER_MANAGER);
     if exe::staff_contract_check_fifa_protected_period(contract, club, 0, 0) == 0 {
-        let t = exe::transfer_manager_calc_compensation_fee(manager, person(contract.addr()), club, 0);
-        *taxa = t;
-        return (t < read_i32(person(contract.addr()) + staff::VALUE)) as u32;
+        let t = exe::transfer_manager_calc_compensation_fee(manager, person, club, 0);
+        return (t, Answer(t < read_i32(person + staff::VALUE)));
     }
-    if exe::transfer_manager_player_club_uses_bosman(manager, person(contract.addr())) == 0 { // cqd12: without the Bosman ruling
-        return 0;
+    if exe::transfer_manager_player_club_uses_bosman(manager, person) == 0 { // cqd12: without the Bosman ruling
+        return (0, Answer(false));
     }
     count_hot_branch(&BRANCH_BOSMAN, "cqd_12 com lei Bosman");
-    let t = exe::transfer_manager_calc_compensation_fee(manager, person(contract.addr()), club, 1);
-    *taxa = t;
-    if t > read_i32(person(contract.addr()) + staff::VALUE) {
-        return 0;
+    let t = exe::transfer_manager_calc_compensation_fee(manager, person, club, 1);
+    if t > read_i32(person + staff::VALUE) {
+        return (t, Answer(false));
     }
-    let k = exe::staff_contract_get_expiry_band(contract) as i8 as i32;
-    if k as u32 > 0xe {
-        return 0;
-    }
-    let factor = match k {
-        0 => return 0,
-        1 | 2 => 0.5, // cqd12: a faixa 1-2
-        3 | 4 => 0.65,
-        5 | 6 => 0.8,
-        7 | 8 => 0.9,
-        _ => {
+    (t, match exe::staff_contract_get_expiry_band(contract) as i8 {
+        1 | 2 => Factor(0.5), // cqd12: a faixa 1-2
+        3 | 4 => Factor(0.65),
+        5 | 6 => Factor(0.8),
+        7 | 8 => Factor(0.9),
+        9..=14 => {
             count_hot_branch(&FAR_BAND_HITS, "cqd_12 band longe");
-            return 1; // cqd12: as faixas 9-14
+            Answer(true) // cqd12: as faixas 9-14
         }
-    };
-    count_hot_branch(&HOT_BRANCH_BAND, "cqd_12 band pelo fator");
-    // fild [place+0xb]; fild [place+3]; fmul factor; fcompp: 1 if +3 × factor exceeds +0xb (double precision)
-    (slot.valuation() as f64 * factor > slot.price() as f64) as u32
+        _ => Answer(false),
+    })
 }
 
 /// qsort comparer of the 40 shortlist slots (`0x25` bytes) in the squad evaluation (`0x83cb40`): the difference of the
@@ -2772,6 +2793,9 @@ pub(crate) unsafe extern "stdcall" fn shortlist_set_up_formation_slots(entry: us
 pub(crate) unsafe extern "thiscall" fn update_club_shortlist(this: usize, club: usize) {
     exe::shortlist_manager_release_club_slot_targets(this, club, shortlist_club_entry(this, club));
     exe::shortlist_manager_assess_club_squad(this, shortlist_club_entry(this, club), club, 1, 0);
+    if on(Opt::SmarterLoans) {
+        crate::tweaks::mercado::avaliar(club);
+    }
     covered!("cpp_5 redo list");
     exe::shortlist_manager_allocate_transfer_budget(this, club); // the transfer budget
 }
@@ -2908,21 +2932,91 @@ pub(crate) unsafe extern "thiscall" fn add_player_to_club_shortlists(this: usize
         return;
     }
     let clubs = read_usize(G_CLUB_REPUTATION_ORDER);
-    let mut i = 0i32;
-    loop {
-        let club = friendly_club_by_id(read_usize(clubs + i as usize * 4));
+    let total = read_i32(G_CLUB_COUNT) as usize;
+    let club_at_rank = |i: usize| unsafe { friendly_club_by_id(read_usize(clubs + i * 4)) };
+    // which clubs could take him is only read, for many clubs at once; those are then asked in order
+    const BLOCK: usize = 2048;
+    const PART: usize = 128;
+    let mut may = [false; BLOCK];
+    let mut free = None;
+    let mut wanted = [0u8; 0x58];
+    // (inside a task the clubs are asked in order straight away: nothing to gain)
+    let dry = crate::parallel::task_index().is_none();
+    let mut next = 0;
+    while next < total {
         if count >= 5 {
             return;
         }
-        if exe::database_is_national_team(club) == 0 && transfer_manager_contract_club != club && player.club_job() != club && exe::shortlist_manager_try_add_player_to_club_shortlist(this, player, club, m) != 0 {
-            covered!("cpp_6 club added");
-            count = count.wrapping_add(1); // one more club with him in the list
-        }
-        i += 1;
-        if i >= read_i32(G_CLUB_COUNT) {
-            return;
+        let from = next;
+        let fit = fit_of_today(player);
+        let n = BLOCK.min(total - from);
+        next += n;
+        let out = may.as_mut_ptr() as usize;
+        let part = |t: usize| {
+            for i in t * PART..((t + 1) * PART).min(n) {
+                // SAFETY: each part writes its own places
+                unsafe {
+                    let club = club_at_rank(from + i);
+                    *(out as *mut bool).add(i) = club_may_list(this, player, club, m)
+                        && !(dry && fill_slot_fast_ok(club, false) && try_add_player_body(this, player, club, m, 0, &mut Some(true), true) == 0);
+                }
+            }
+        };
+        let lookup = read_usize(G_CONTRACT_LOOKUP_RESULT); // the valuing leaves the last contract looked up here
+        crate::timed!("shortlists: clubs looked at for a player", if crate::parallel::task_index().is_some() {
+            (0..n.div_ceil(PART)).for_each(part);
+        } else {
+            crate::parallel::tasks(n.div_ceil(PART), crate::parallel::match_workers(), part);
+        });
+        write_usize(G_CONTRACT_LOOKUP_RESULT, lookup);
+        for i in (0..n).filter(|&i| may[i]) {
+            if count >= 5 {
+                return;
+            }
+            let club = club_at_rank(from + i);
+            if transfer_manager_contract_club != club && player.club_job() != club && exe::database_is_national_team(club) == 0 {
+                exe::new_staff_contract(wanted.as_mut_ptr() as usize);
+                if crate::timed!("shortlists: a club asked", try_add_player_body(this, player, club, m, wanted.as_mut_ptr() as usize, &mut free, false)) != 0 {
+                    covered!("cpp_6 club added");
+                    count = count.wrapping_add(1); // one more club with him in the list
+                    next = from + i + 1; // his value grows with it: the clubs after this one are looked at again
+                    break;
+                }
+                if free == Some(false) {
+                    return; // nobody may bid for him
+                }
+                if dry && !fit && fit_of_today(player) {
+                    next = from + i + 1; // now his value can be known at once for the clubs after this one
+                    break;
+                }
+            }
         }
     }
+}
+
+/// Whether `try_add_player_to_club_shortlist` can answer other than 0: the club has a list, and in it a free slot for one of
+/// his positions, or has him listed already. Reads only; the rules of the slots are those of `try_add_player_body`.
+unsafe fn club_may_list(this: usize, player: Staff, club: Club, positions: u32) -> bool {
+    let entry = read_usize(this + shortlist_manager_fields::CLUB_SHORTLISTS).wrapping_add((read_u32(club.addr()) as usize).wrapping_mul(9));
+    if read_u8(entry + club_shortlist::ACTIVE) != 1 || read_u8(entry + club_shortlist::DAYS) >= 100 {
+        return false;
+    }
+    let slots = read_usize(entry);
+    (0..40usize).any(|i| slot_is_open(slots + i * 0x25, player, positions)) || read_usize(this) != 0 && fill_slot_pair_listed(this, player, club)
+}
+
+/// The tests of a slot that look at nothing but the slot and the player's positions and age.
+unsafe fn slot_is_open(slot: usize, player: Staff, positions: u32) -> bool {
+    if read_u8(slot) != 0xb || read_u8(slot + shortlist_slot::FLAGS) & 1 != 0 || read_i32(slot + shortlist_slot::OFFER_REF) != -1 {
+        return false;
+    }
+    let pos = read_u16(slot + shortlist_slot::POSITION);
+    let target = read_i32(slot + shortlist_slot::TARGET_STAFF_ID);
+    pos != 0
+        && pos & positions as u16 == pos
+        && !(target != -1 && target == read_i32(slot + shortlist_slot::REPLACEMENT_STAFF_ID))
+        && !(read_u8(slot + shortlist_slot::FLAGS) & 0x1e == 0xa && player.age() as i8 > 24)
+        && fill_slot_date_before(slot + shortlist_slot::DATE, G_CURRENT_DATE)
 }
 
 /// Transfer-lists the player: marks the contract as for sale; the player may come to dislike the manager (liking the
@@ -3267,14 +3361,20 @@ pub(crate) unsafe fn llist_pairs(list: Llist) -> Vec<(u32, u32)> {
 // simplification: the original frees and allocates the 32 arrays (and may roll the nation of whoever has none); does not run twice. Checks
 // the result: the two lists of each slot with the same ids, each entry fit for the slot, the count at the limit.
 
-/// Appends a (person id, club id) pair to the array [this + vet], bumps the count and qsorts it.
-pub(crate) unsafe fn insert_sorted_pair(this: usize, vet: usize, count: usize, person: usize, club: usize, cmp: usize) {
-    let n = read_i32(this + count);
-    let e = read_usize(this + vet).wrapping_add((n as usize).wrapping_mul(8));
-    write_u32(e, read_usize(person) as u32);
-    write_u32(e + shortlist_pair::CLUB_ID, read_usize(club) as u32);
-    write_u32(this + count, (n + 1) as u32);
-    exe::crt_qsort(read_usize(this + vet), (n + 1) as u32, 8, cmp);
+/// Puts a (person id, club id) pair at its place in the sorted array [this + vet] and bumps the count. The original
+/// appends it and sorts the whole array again, thousands of times on a day in July.
+pub(crate) unsafe fn insert_sorted_pair(this: usize, vet: usize, count: usize, person: usize, club: usize, cmp: unsafe extern "C" fn(usize, usize) -> i32) {
+    let n = read_i32(this + count) as usize;
+    let pair = [read_u32(person), read_u32(club)];
+    let base = read_usize(this + vet) as *mut [u32; 2];
+    let (mut low, mut high) = (0, n);
+    while low < high {
+        let k = (low + high) / 2;
+        if cmp(base.add(k) as usize, pair.as_ptr() as usize) <= 0 { low = k + 1 } else { high = k }
+    }
+    core::ptr::copy(base.add(low), base.add(low + 1), n - low);
+    base.add(low).write_unaligned(pair);
+    write_u32(this + count, n as u32 + 1);
 }
 
 /// Adds a (person, club) shortlist entry: creates both pair arrays (capacity 100) the first time and, when the pair is
@@ -3330,8 +3430,8 @@ pub(crate) unsafe extern "thiscall" fn add_shortlist_entry(this: usize, person: 
         }
         write_u32(this + shortlist_manager_fields::PAIRS_BY_CLUB_CAPACITY, read_i32(this + shortlist_manager_fields::PAIRS_BY_CLUB_CAPACITY).wrapping_add(100) as u32);
     }
-    insert_sorted_pair(this, 0, 0x10, person, club, 0x757ea0); // the array by person
-    insert_sorted_pair(this, 4, 0x14, person, club, 0x844740); // the vector by club
+    insert_sorted_pair(this, 0, 0x10, person, club, compare_id_pair_keys); // the array by person
+    insert_sorted_pair(this, 4, 0x14, person, club, compare_id_pair_keys_by_second_id); // the vector by club
     if exe::human_manager_is_human_club(club, 0, 1, (0) as u32, 0) == 0 {
         let r = (read_usize(G_STAFF_STATE_TABLE).wrapping_add(read_usize(person).wrapping_mul(staff_state::SIZE)) + staff_state::STATUS_FLAGS) as *mut u8;
         let a = *r;
@@ -3362,6 +3462,22 @@ pub(crate) unsafe extern "thiscall" fn add_shortlist_entry(this: usize, person: 
 /// above the offer: 2; otherwise 1.
 /// Original: `shortlist_manager_predict_selling_club_response` (0x84af00, shortlist_manager.cpp, stdcall, ret 0x20).
 pub(crate) unsafe extern "stdcall" fn shortlist_manager_predict_selling_club_response(seller: usize, player: usize, offer: i64, buyer: usize, request: i64, loan: u32) -> u8 {
+    predict_seller(seller, player, offer, buyer, request, loan, false)
+}
+
+/// The answer; with the loan rules on, theirs has the last word on a loan. `guess`: a target search asks (nobody bids yet).
+unsafe fn predict_seller(seller: usize, player: usize, offer: i64, buyer: usize, request: i64, loan: u32, guess: bool) -> u8 {
+    if on(Opt::SmarterLoans) {
+        let r = predict_seller_answer(seller, player, offer, buyer, request, loan);
+        return crate::tweaks::mercado::decisao(seller, player, buyer, loan, r, guess);
+    }
+    if guess {
+        return exe::shortlist_manager_predict_selling_club_response(seller, player, offer, buyer, request, loan);
+    }
+    predict_seller_answer(seller, player, offer, buyer, request, loan)
+}
+
+unsafe fn predict_seller_answer(seller: usize, player: usize, offer: i64, buyer: usize, request: i64, loan: u32) -> u8 {
     let player = Staff(player);
     let seller = Club(seller);
     let buyer = Club(buyer);
@@ -3684,7 +3800,7 @@ pub(crate) unsafe extern "thiscall" fn try_loan_offer_for_player(this: usize, pl
     let status = (read_usize(G_CLUB_TABLE).wrapping_add(read_usize(c + contract::CLUB)) as u32 & !0xff) | ((entry.flags() >> 1) & 0xf) as u32;
     let f1 = staff_interest_in_club(read_usize(read_usize(G_TRANSFER_MANAGER) + transfer_manager_fields::SHORTLIST_MANAGER), player, club, 0, 1, status);
     covered!("cpw_3 loan interest");
-    if !(f1 >= read_f64(rdata::F64_3_5)) { // cpw3: o interesse mínimo;
+    if !(f1 >= if on(Opt::SmarterLoans) { crate::tweaks::mercado::C.vontade_pedido } else { read_f64(rdata::F64_3_5) }) { // cpw3: o interesse mínimo;
         return -1;
     }
     let m = (exe::date_get_month(G_CURRENT_DATE) as u32) as u8;
@@ -3739,7 +3855,7 @@ pub(crate) unsafe extern "thiscall" fn try_loan_offer_for_player(this: usize, pl
         return -1;
     }
     let k = (exe::key_nation_index_of_club(club) as i8) as i32;
-    let window = (0xb63d8a + k * 72) as usize;
+    let window = 0xb63d60usize.wrapping_add(((k as isize) * 72) as usize) + 0x2a;
     let mut t = [0u16; 4];
     let r = exe::date_sub_weeks(v, (&mut t) as *mut [u16; 4] as *mut [u8; 8], 4);
     if contract_manager_date_is_before(r, window) {
@@ -4005,7 +4121,7 @@ pub(crate) unsafe extern "stdcall" fn position_code(m: i16) -> u8 {
 pub(crate) unsafe extern "thiscall" fn try_add_player_to_club_shortlist(this: usize, player: usize, club: usize, positions: u32) -> u32 {
     let mut wanted = [0u8; 0x58];
     exe::new_staff_contract(wanted.as_mut_ptr() as usize);
-    try_add_player_body(this, Staff(player), Club(club), positions, wanted.as_mut_ptr() as usize)
+    try_add_player_body(this, Staff(player), Club(club), positions, wanted.as_mut_ptr() as usize, &mut None, false)
 }
 
 /// Comparer for `try_add_player_to_club_shortlist`: the original only (it draws random numbers, rewrites the slots'
@@ -4946,12 +5062,20 @@ pub(crate) unsafe fn shortlist_offer_injury_penalty(p: Staff, score: i32) -> i32
 }
 
 /// The body of `try_add_player_to_club_shortlist` after the local STAFF_CONTRACT is built.
-pub(crate) unsafe fn try_add_player_body(this: usize, player: Staff, club: Club, positions: u32, wanted: usize) -> u32 {
+///
+/// `free`: whether anybody may bid for him now, looked up by the first club that gets that far and good for all of them.
+/// `dry`: only whether the club surely refuses (0), on copies of its slots and without a draw; otherwise `ASK`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) unsafe fn try_add_player_body(this: usize, player: Staff, club: Club, positions: u32, wanted: usize, free: &mut Option<bool>, dry: bool) -> u32 {
+    const ASK: u32 = 2;
     let mut listed = false;
     if exe::human_manager_is_human_club(club, 0, 1, 0, 0) != 0 {
         return 0;
     }
     if exe::human_manager_is_human_club(club, 1, 1, 0, 0) != 0 {
+        if dry {
+            return ASK;
+        }
         let hm = read_usize(G_HUMAN_MANAGER);
         if exe::human_manager_is_on_holiday(hm, exe::database_get_club_manager(club)) != 0 {
             if exe::scout_manager_is_player_shortlisted(read_usize(G_SCOUT_MANAGER), player, exe::database_get_club_manager(club)) != 0 {
@@ -4984,14 +5108,17 @@ pub(crate) unsafe fn try_add_player_body(this: usize, player: Staff, club: Club,
     if exe::shortlist_manager_passes_work_permit_check(this, player, club_of_staff_contract(player), club) == 0 {
         return 0;
     }
-    if exe::transfer_manager_can_club_bid_for_player(tm, player, club, core::ptr::null_mut(), 0) == 0 {
+    if super::transfer_manager::must_stay_in_nation(player, club)
+        || !*free.get_or_insert_with(|| unsafe { exe::transfer_manager_can_club_bid_for_player(tm, player, 0usize, core::ptr::null_mut(), 0) != 0 })
+        || super::transfer_manager::club_rules_allow_bid(player, club).1 == 0
+    {
         return 0;
     }
     let fin = exe::financetable_get_club_finance(ft, club);
     if fin == 0 {
         return 0;
     }
-    let budget = (exe::finance_get_transfer_budget(fin, 0, 0, 0usize, 1, 0) as i32).max(0);
+    let mut budget = None;
     let mut factor = club.reputation() as i16 as f64 * read_f64(rdata::F64_0_0008);
     if !(factor > read_f64(rdata::F64_1)) {
         factor = read_f64(rdata::F64_1);
@@ -5000,19 +5127,28 @@ pub(crate) unsafe fn try_add_player_body(this: usize, player: Staff, club: Club,
     // the original's frame keeps these across the slots
     let mut score: i32 = 0;
     let mut cand: i32 = 0;
-    let mut fee: i32 = 0;
+    let mut fee: i32;
+    let mut terms = None;
+    let mut copy = [0u8; 0x28];
     for i in 0..40usize {
-        let slot = slots.wrapping_add(i * 0x25);
+        let mut slot = slots.wrapping_add(i * 0x25);
         let mut saved: i32 = -1;
-        let flags = read_u8(slot + shortlist_slot::FLAGS);
-        if flags & 1 != 0 || read_u8(slot) != 0xb || read_i32(slot + shortlist_slot::OFFER_REF) != -1 {
+        if !slot_is_open(slot, player, positions) {
             continue;
         }
-        let pos = read_u16(slot + shortlist_slot::POSITION);
-        if pos == 0 || pos & positions as u16 != pos {
-            continue;
+        if dry {
+            let target = read_i32(slot + shortlist_slot::TARGET_STAFF_ID);
+            if read_i32(slot + shortlist_slot::VALUATION) < 0
+                || target != -1 && (staff_at(target as isize).player().is_null() || !fit_of_today(staff_at(target as isize)))
+            {
+                return ASK;
+            }
+            core::ptr::copy_nonoverlapping(slot as *const u8, copy.as_mut_ptr(), 0x25);
+            slot = copy.as_mut_ptr() as usize;
         }
-        let comp = fill_slot_is_compensation_deal(this, slot, contract.addr(), club, &mut fee) != 0;
+        let terms = terms.get_or_insert_with(|| unsafe { compensation_terms(contract, club.addr()) });
+        fee = terms.0;
+        let comp = terms.1.holds(ShortlistSlot(slot));
         if !contract.is_null() && !comp && club.reputation() < 7000
             && player.value() as i32 as f64 > read_i32(slot + shortlist_slot::MAX_PRICE) as f64 * read_f64(rdata::F64_1_3)
         {
@@ -5028,18 +5164,8 @@ pub(crate) unsafe fn try_add_player_body(this: usize, player: Staff, club: Club,
             }
             covered!("mke_1 listed above the ceiling");
         }
-        let target = read_i32(slot + shortlist_slot::TARGET_STAFF_ID);
-        if target == read_i32(slot + shortlist_slot::REPLACEMENT_STAFF_ID) && target != -1 {
-            continue;
-        }
-        if !fill_slot_date_before(slot + shortlist_slot::DATE, G_CURRENT_DATE) {
-            continue;
-        }
         let st = read_u8(slot + shortlist_slot::FLAGS) & 0x1e;
         if st == 0xa {
-            if player.age() as i8 > 24 {
-                continue;
-            }
             if !listed {
                 let nation = club.nation().addr();
                 let job = player.club_job();
@@ -5048,6 +5174,12 @@ pub(crate) unsafe fn try_add_player_body(this: usize, player: Staff, club: Club,
                         continue;
                     }
                     let seen = exe::database_get_staff_reputation_for_viewer(player, club.manager(), 0) as i32;
+                    if dry {
+                        if seen < 1000 {
+                            continue;
+                        }
+                        return ASK;
+                    }
                     if seen < exe::utils_random(2000) + 1000 { // mke1: the reputation a foreign youngster needs
                         continue;
                     }
@@ -5061,8 +5193,11 @@ pub(crate) unsafe fn try_add_player_body(this: usize, player: Staff, club: Club,
                 continue;
             }
         }
+        if dry && !fit_of_today(player) {
+            return ASK;
+        }
         // a slot's ceiling that the budget passes five times over is raised
-        let b = budget as f64;
+        let b = *budget.get_or_insert_with(|| unsafe { (exe::finance_get_transfer_budget(fin, 0, 0, 0usize, 1, 0) as i32).max(0) }) as f64;
         if !(b * read_f64(rdata::F64_0_2) < read_i32(slot + shortlist_slot::MAX_PRICE) as f64) && !comp {
             saved = read_i32(slot + shortlist_slot::MAX_PRICE);
             let v = read_i32(slot + shortlist_slot::VALUATION) as f64;
@@ -5092,6 +5227,9 @@ pub(crate) unsafe fn try_add_player_body(this: usize, player: Staff, club: Club,
             };
             score = ftol(score as f64 * shortlist_offer_margin(ask.wrapping_sub(value), max_price, factor));
             if score >= read_i32(slot + shortlist_slot::VALUATION) {
+                if dry && saved != -1 && saved != read_i32(slot + shortlist_slot::MAX_PRICE) {
+                    return ASK; // the slot keeps the raised ceiling
+                }
                 covered!("mke_1 target kept");
                 continue;
             }
@@ -5128,6 +5266,17 @@ pub(crate) unsafe fn try_add_player_body(this: usize, player: Staff, club: Club,
         }
         if fee != 0 && comp && fee < ask {
             ask = fee;
+        }
+        if dry {
+            let c = shortlist_offer_injury_penalty(player, ftol(cand as f64 * shortlist_offer_margin(ask.wrapping_sub(value), max_price, factor)));
+            let st = ((read_u8(slot + shortlist_slot::FLAGS) >> 1) & 0xf) as u32;
+            if c < score
+                || !seller.is_null() && !comp && exe::shortlist_manager_predict_selling_club_response(seller, player, value as i64, club, ask as i64, 0) == 2
+                || exe::shortlist_manager_staff_interest_in_joining_club(this, player, club, 1, 0, st, 0) < read_f64(rdata::F64_3_15)
+            {
+                continue;
+            }
+            return ASK;
         }
         let rejected = 'reject: {
             if !seller.is_null() && !comp && exe::shortlist_manager_predict_selling_club_response(seller, player, value as i64, club, ask as i64, 0) == 2 {
@@ -5205,9 +5354,13 @@ pub(crate) unsafe fn assess_start(this: usize, entry: usize, club: Club, daily: 
         return None;
     }
     let mut partner: u32 = 0;
-    if exe::club_get_linked_b_team(club, &mut partner, 1) == 0 {
+    let paired = exe::club_get_linked_b_team(club, &mut partner, 1) != 0;
+    // (option `NoBSignings`: a reserve side the game pairs none with signs nobody either; it fills from the intake)
+    let loose = !paired && on(Opt::NoBSignings) && super::kits::first_team(club.0).is_some();
+    if !paired {
         partner = 0;
-    } else if partner == 0 {
+    }
+    if loose || (paired && partner == 0) {
         write_u8(entry + club_shortlist::ACTIVE, 0);
         return None;
     }
@@ -6213,7 +6366,7 @@ pub(crate) unsafe fn fill_slot_candidate_tail(s: &mut FillSlotState, p: Staff, m
         }
     } else {
         // the original pushes the loan flag with the upper bits of a scratch register; the prediction reads its byte
-        if exe::shortlist_manager_predict_selling_club_response(p.club_job(), p, value, club, -1, 1) == 2 {
+        if predict_seller(p.club_job().addr(), p.addr(), value, club.addr(), -1, 1, true) == 2 {
             covered!("mkb_3 lender would refuse");
             return;
         }
@@ -6226,7 +6379,11 @@ pub(crate) unsafe fn fill_slot_candidate_tail(s: &mut FillSlotState, p: Staff, m
     if s.is_player && exe::transfer_manager_can_club_bid_for_player(tm, p, club, core::ptr::null_mut(), 0) == 0 {
         return;
     }
-    let r = exe::utils_random(17) + 92;
+    let mut r = exe::utils_random(17);
+    if on(Opt::SmarterLoans) {
+        r = crate::tweaks::mercado::nota_sorteio(r, p.addr(), s.slot, club.addr());
+    }
+    r += 92;
     s.score = ftol(r as f64 * read_f64(rdata::F64_0_01) * s.score as f64);
     if s.score > s.best_score {
         let f = s.flags();
@@ -6331,6 +6488,8 @@ pub(crate) struct FillSlotFast<'a> {
     job: u8,
     vacancies: &'a [i32],
     before: [u8; 8],
+    slot: usize,
+    valuation: i32,
 }
 
 /// What `fill_slot_candidate` would now do with the candidate up to its first draw or write, found by reading only:
@@ -6346,8 +6505,34 @@ pub(crate) unsafe fn fill_slot_verdict(f: &FillSlotFast, entry: usize) -> Verdic
     match v {
         Verdict::Known(_) if !f.is_player => Verdict::Known(fill_slot_staff_score(f, p)),
         Verdict::Draw { seen, base, .. } if !f.is_player => Verdict::Draw { seen, base, score: fill_slot_staff_score(f, p) },
+        Verdict::Known(_) => Verdict::Known(fill_slot_player_top(f, p)),
+        // (below `base` the draw always fails: no need of his score)
+        Verdict::Draw { seen, base, .. } if seen >= base => Verdict::Draw { seen, base, score: fill_slot_player_top(f, p) },
         v => v,
     }
+}
+
+/// The most `value_player_for_club` can give the player in this search: his score with the starting minimum (a higher
+/// minimum gives the same or less). i32::MAX (no limit known) when his fitness is not of today yet: the valuing brings
+/// it up to date, with draws, and that belongs to the walk in order.
+unsafe fn fill_slot_player_top(f: &FillSlotFast, p: Staff) -> i32 {
+    if f.valuation < 0 || !fit_of_today(p) {
+        return i32::MAX;
+    }
+    let mut top = 0;
+    exe::shortlist_manager_value_player_for_club(f.this, f.club, p, f.slot, &mut top, f.valuation, 1);
+    top
+}
+
+/// Whether the player's fitness is of today already: valuing him then draws and writes nothing.
+unsafe fn fit_of_today(p: Staff) -> bool {
+    let r = read_usize(read_usize(G_INJURY)).wrapping_add((read_i32(p.addr()) as usize).wrapping_mul(31));
+    read_i16(r) == read_i16(G_CURRENT_DATE) && read_u16(r + 2) == read_u16(G_CURRENT_DATE_YEAR)
+}
+
+/// Whether the first test of `fill_slot_candidate_tail` turns away a candidate with at most this score.
+fn fill_slot_beaten(s: &FillSlotState, top: i32) -> bool {
+    top < s.valuation || top < s.best_score.wrapping_sub(10000)
 }
 
 /// The non-player's score for the slot's job (`score_staff_for_job` with the club's manager).
@@ -6535,7 +6720,7 @@ pub(crate) unsafe fn fill_slot_vacancies() -> Option<Vec<i32>> {
 /// not read (the club's manager gets a non-player sheet in `value_player_for_club` when he has none: such a club walks
 /// in order).
 pub(crate) unsafe fn fill_slot_fast_ok(club: Club, human: bool) -> bool {
-    if human || !crate::rng::rust_mode() || crate::parallel::match_workers() < 2 || crate::detours::exe_is_patched() {
+    if human || !crate::rng::rust_mode() || crate::detours::exe_is_patched() {
         return false;
     }
     let manager = club.manager();
@@ -6704,7 +6889,10 @@ pub(crate) unsafe fn fill_shortlist_slot_body(this: usize, slot: usize, club: Cl
         }
         let count = read_i32(this + shortlist_manager_fields::POSITION_LIST_COUNTS + (pos as isize as usize) * 4);
         if vacancies.is_some() {
-            entries.extend((0..count.max(0) as usize).map(|i| list + i * 12));
+            // (a price above the slot's ceiling is in the list itself: `fill_slot_verdict` would answer Away)
+            let ceiling = if is_player && !loan_lists { read_i32(slot + shortlist_slot::MAX_PRICE) as f64 } else { f64::INFINITY };
+            let f = read_f64(rdata::F64_1_3);
+            entries.extend((0..count.max(0) as usize).map(|i| list + i * 12).filter(|e| !(ceiling < read_i32(e + 8) as f64 * f)));
         } else {
             let mut i = 0;
             while i < count {
@@ -6720,7 +6908,8 @@ pub(crate) unsafe fn fill_shortlist_slot_body(this: usize, slot: usize, club: Cl
         let q = exe::date_sub_days(G_CURRENT_DATE, before.as_mut_ptr() as usize, 200);
         let mut b = [0u8; 8];
         core::ptr::copy_nonoverlapping(q as *const u8, b.as_mut_ptr(), 8);
-        let f = FillSlotFast { this, club, excluded, is_player, flags: read_u8(slot + shortlist_slot::FLAGS), max_price: read_i32(slot + shortlist_slot::MAX_PRICE), k, job, vacancies, before: b };
+        let f = FillSlotFast { this, club, excluded, is_player, flags: read_u8(slot + shortlist_slot::FLAGS), max_price: read_i32(slot + shortlist_slot::MAX_PRICE), k, job, vacancies, before: b, slot, valuation };
+        let lookup = read_usize(G_CONTRACT_LOOKUP_RESULT); // the valuing leaves the last contract looked up here
         verdicts.clear();
         verdicts.resize(entries.len(), Verdict::InOrder);
         const CHUNK: usize = 256;
@@ -6732,14 +6921,16 @@ pub(crate) unsafe fn fill_shortlist_slot_body(this: usize, slot: usize, club: Cl
                 unsafe { *(out as *mut Verdict).add(i) = fill_slot_verdict(&f, list[i]) };
             }
         }));
+        write_usize(G_CONTRACT_LOOKUP_RESULT, lookup);
         for (i, &e) in entries.iter().enumerate() {
             let p = staff_at(read_i32(e) as isize);
             match verdicts[i] {
+                Verdict::Known(top) if fill_slot_beaten(&s, top) => {}
                 Verdict::Away => {}
                 Verdict::InOrder => fill_slot_candidate(&mut s, e),
                 Verdict::Known(score) => fill_slot_candidate_tail(&mut s, p, 0, (!is_player).then_some(score)),
                 Verdict::Draw { seen, base, score } => {
-                    if seen >= exe::utils_random(2000) + base {
+                    if seen >= exe::utils_random(2000) + base && !fill_slot_beaten(&s, score) {
                         fill_slot_candidate_tail(&mut s, p, 0, (!is_player).then_some(score));
                     }
                 }

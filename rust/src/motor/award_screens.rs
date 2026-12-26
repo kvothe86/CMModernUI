@@ -857,7 +857,8 @@ pub(crate) unsafe fn award_screen_menu(award: usize, group: usize, first: u32, s
         let i = k as isize;
         if k == 0 || !same_comp(i, i - 1) {
             if menu as u16 == 0xffff {
-                let button = tel26_add_button([0x69, 0xf, 0x78, 0x23, 0x30, second, 0xc, 1, first, 0, 0, 0]);
+                let [rx1, ry1, rx2, ry2] = look_related();
+                let button = tel26_add_button([rx1, ry1, rx2, ry2, 0x30, second, 0xc, 1, first, 0, 0, 0]);
                 menu = screen_manager_add_menu_area(G_SCREEN_MANAGER, button);
             }
             let mut entry = award_in(group, i);

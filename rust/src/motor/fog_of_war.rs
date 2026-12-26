@@ -1,4 +1,5 @@
 use super::*;
+use cm0102_base::hd;
 
 /// Computes a 1..20 value from the person's word +4 and `nivel`: x = (w + 2 x nivel) x 0.05 + 10, then (x + 0.1 x^2) /
 /// 3 + 0.5, clamped to 1..20 and truncated [inference: how well the person's attribute is known, fog of war].
@@ -1025,6 +1026,7 @@ pub(crate) unsafe extern "thiscall" fn font_load_font_file(this: usize, which: i
 /// Original: `FONT::unload` (0x5b1940, fog_of_war.cpp, thiscall).
 pub(crate) unsafe extern "thiscall" fn font_unload(this: usize) {
     use font_state as fs;
+    SHARP_GLYPHS.with_borrow_mut(|g| g.1.clear());
     let state = read_usize(this);
     let mut k = 0i16;
     while (k as i32) < read_i32(state + fs::GLYPH_COUNT) {
@@ -1281,12 +1283,31 @@ pub(crate) unsafe extern "thiscall" fn font_draw_text(this: usize, surface: usiz
     let top = (y as i16 as i32) << 16;
     let baseline = read_i32(scaler + t2k_scaler::METRIC_B).wrapping_add(read_i32(scaler + t2k_scaler::METRIC_A)).wrapping_add(top);
     let round = |v: i32| v.wrapping_add(0x8000) >> 16;
-    let metric = |field: usize| round(read_i32(read_usize(state + font_state::SCALER) + field).wrapping_add(top));
     let callback: Option<DrawTextCallback> = if callback != 0 { Some(core::mem::transmute(callback)) } else { None };
-    let mirrored = flags & DRAW_MIRROR != 0;
     let paint_colour = font_unpack(colour as u16);
+    let start = (x as i16 as i32) << 16;
+    let sharp = flags & (DRAW_EMBOSS | DRAW_TINT | DRAW_MIRROR | 0x10) == 0 && hd::on() && hd::is_frame(read_usize(surface + font_surface::PIXELS));
+    if sharp {
+        let (glyphs, end) = sharp_line(this, flags, size, text, start);
+        let (row, tall) = (round(baseline), size as i32 & 0xff);
+        let rect = [round(start) - tall, row - 2 * tall, round(end) + tall, row + 2 * tall];
+        hd::both(rect, || draw_text_in_frame(this, surface, flags, size, paint_colour, text, callback, start, baseline, top),
+            || sharp_text(this, flags, size, &glyphs, baseline, paint_colour));
+    } else {
+        draw_text_in_frame(this, surface, flags, size, paint_colour, text, callback, start, baseline, top);
+    }
+    covered!("sx10_14 text drawn");
+    1
+}
+
+/// The glyphs of `font_draw_text`, from the pen `pen`.
+#[allow(clippy::too_many_arguments)]
+unsafe fn draw_text_in_frame(this: usize, surface: usize, flags: u32, size: u32, paint_colour: (i32, i32, i32), text: usize, callback: Option<DrawTextCallback>, mut pen: i32, baseline: i32, top: i32) {
+    let state = read_usize(this);
+    let round = |v: i32| v.wrapping_add(0x8000) >> 16;
+    let metric = |field: usize| round(read_i32(read_usize(state + font_state::SCALER) + field).wrapping_add(top));
+    let mirrored = flags & DRAW_MIRROR != 0;
     let pitch = read_i32(surface + font_surface::PITCH);
-    let mut pen = (x as i16 as i32) << 16;
     let mut k: i16 = 0;
     loop {
         let mut ch = read_u16(text + 2 * k as usize);
@@ -1323,8 +1344,83 @@ pub(crate) unsafe extern "thiscall" fn font_draw_text(this: usize, surface: usiz
     if let Some(f) = callback {
         f(round(pen), metric(t2k_scaler::METRIC_B), round(pen), metric(t2k_scaler::METRIC_A));
     }
-    covered!("sx10_14 text drawn");
-    1
+}
+
+/// The characters of a text that show, each with its pen (16.16) from `pen`, and the pen after the last.
+unsafe fn sharp_line(this: usize, flags: u32, size: u32, text: usize, mut pen: i32) -> (Vec<(u16, i32)>, i32) {
+    let mut glyphs = Vec::new();
+    for k in 0..0x7fff {
+        let ch = match read_u16(text + 2 * k) {
+            0 => break,
+            0x7c if flags & DRAW_BAR_AS_SPACE != 0 => 0x20,
+            ch => ch,
+        };
+        if ch >= 0x20 {
+            glyphs.push((ch, pen));
+            pen = pen.wrapping_add(read_i32(font_glyph_via_exe(this, flags, size, ch as u32) + font_glyph::ADVANCE));
+        }
+    }
+    (glyphs, pen)
+}
+
+/// A glyph as large as it stands in the sharp picture (`cm0102_base::hd`): left and top in 1/64 pixels, a row's bytes.
+struct SharpGlyph {
+    left: i32,
+    top: i32,
+    wide: i32,
+    high: i32,
+    row: i32,
+    shares: Vec<u8>,
+}
+
+thread_local! {
+    /// The picture's scale, then by font, style, size and character. Emptied with another scale or when a font goes.
+    static SHARP_GLYPHS: core::cell::RefCell<(f32, std::collections::HashMap<(usize, u8, u8, u16), SharpGlyph>)> = core::cell::RefCell::new((0.0, std::collections::HashMap::new()));
+}
+
+/// Draws the glyphs of a text into the sharp picture, made at the size they have there. The font's scaler makes them, and
+/// is set back to the game's size.
+unsafe fn sharp_text(this: usize, flags: u32, size: u32, text: &[(u16, i32)], baseline: i32, colour: (i32, i32, i32)) {
+    let scale = hd::scale();
+    let state = read_usize(this);
+    let scaler = read_usize(state + font_state::SCALER);
+    let mut err = 0u32;
+    let mut other_size = false;
+    SHARP_GLYPHS.with_borrow_mut(|(of, glyphs)| {
+        if *of != scale {
+            glyphs.clear();
+            *of = scale;
+        }
+        let foot = (baseline as f32 / 65536.0 * scale).round();
+        for &(ch, pen) in text {
+            let glyph = glyphs.entry((this, flags as u8 & 0xf, size as u8, ch)).or_insert_with(|| {
+                if !other_size {
+                    let pixels = ((size & 0xff) as f32 * scale * 65536.0) as u32;
+                    let matrix = [pixels, (font_slant(flags as u16, size & 0xff) as f32 * scale) as i32 as u32, 0, pixels];
+                    let transform: unsafe extern "C" fn(usize, u32, u32, u32, *const u32, u32, *mut u32) = core::mem::transmute(FN_T2K_NEW_TRANSFORMATION);
+                    transform(scaler, 0, 0x60, 0x60, matrix.as_ptr(), 1, &mut err);
+                    other_size = true;
+                }
+                let render: unsafe extern "C" fn(usize, u32, u32, u32, u32, u32, *mut u32) = core::mem::transmute(FN_T2K_RENDER_GLYPH);
+                render(scaler, ch as u32, 0, 0, 5, 2, &mut err);
+                let of = |field: usize| read_i32(scaler + field);
+                let (row, high) = (of(t2k_scaler::ROW_BYTES), of(t2k_scaler::HEIGHT));
+                let count = (row * high).max(0) as usize;
+                let shares = if count == 0 { Vec::new() } else { core::slice::from_raw_parts(read_usize(scaler + t2k_scaler::BITMAP) as *const u8, count).to_vec() };
+                let glyph = SharpGlyph { left: of(t2k_scaler::HORIZONTAL_LEFT), top: of(t2k_scaler::TOP), wide: of(t2k_scaler::WIDTH).min(row), high, row, shares };
+                let purge: unsafe extern "C" fn(usize, u32, *mut u32) = core::mem::transmute(FN_T2K_PURGE_MEMORY);
+                purge(scaler, 1, &mut err);
+                glyph
+            });
+            let left = (pen as f32 / 65536.0 * scale + glyph.left as f32 / 64.0).round() as i32;
+            let top = (foot - glyph.top as f32 / 64.0).round() as i32;
+            hd::stamp(left, top, glyph.wide, glyph.high, |x, y| ([colour.0, colour.1, colour.2], glyph.shares[(y * glyph.row + x) as usize] as f32 / 126.0));
+        }
+    });
+    if other_size {
+        write_u8(state + font_state::PIXEL_SIZE, 0);
+        font_set_style_via_exe(this, flags, size);
+    }
 }
 
 pub(crate) unsafe extern "thiscall" fn compare_font_draw_text(this: usize, surface: usize, x: i32, y: i32, flags: u32, size: u32, colour: u32, text: usize, callback: usize) -> u32 {
@@ -1690,15 +1786,15 @@ pub(crate) unsafe fn font_walk_glyph(glyph: usize, surface: usize, clip: &GlyphC
 
 /// The plain drawing: each pixel mixed towards the text colour by the coverage.
 pub(crate) unsafe fn font_paint_blend(pixel: usize, alpha: i32, colour: (i32, i32, i32)) {
-    let (r, g, b) = font_unpack(read_u16(pixel));
-    write_u16(pixel, font_pack(font_mix(r, colour.0, alpha), font_mix(g, colour.1, alpha), font_mix(b, colour.2, alpha))); // sx10_14: the text pixel
+    let [r, g, b] = cm0102_base::fina::read(pixel).map(i32::from);
+    cm0102_base::fina::write(pixel, [font_mix(r, colour.0, alpha) as u8, font_mix(g, colour.1, alpha) as u8, font_mix(b, colour.2, alpha) as u8]); // sx10_14: the text pixel
 }
 
 /// Flag 0x40 (the shadow pass): each pixel mixed towards the average of itself and the colour.
 pub(crate) unsafe fn font_paint_tint(pixel: usize, alpha: i32, colour: (i32, i32, i32)) {
-    let (r, g, b) = font_unpack(read_u16(pixel));
-    write_u16(pixel, font_pack(font_mix(r, (colour.0 + r) >> 1, alpha), font_mix(g, (colour.1 + g) >> 1, alpha),
-        font_mix(b, (colour.2 + b) >> 1, alpha)));
+    let [r, g, b] = cm0102_base::fina::read(pixel).map(i32::from);
+    let tint = |under: i32, ink: i32| font_mix(under, (ink + under) >> 1, alpha) as u8;
+    cm0102_base::fina::write(pixel, [tint(r, colour.0), tint(g, colour.1), tint(b, colour.2)]);
 }
 
 /// Flag 0x20 (embossed): the pixel is lightened towards 7/5 of itself (capped at 255) and, when it is not on the

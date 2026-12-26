@@ -141,6 +141,9 @@ pub(crate) const LOAD_STEPS: [LoadStep; 0x2b] = [
 /// (cm0102-1080), where the drive type's `jne` is a `nop` and the found test a `xor`: the first drive counts and is
 /// "found". The other copy is as the portable copy left it.
 pub(crate) unsafe fn check_game_cd(exigir: bool) {
+    if !exigir {
+        return; // no CD (the patcher's disablecdremove): without `exigir` this only says that it can be taken out
+    }
     let units_digit: unsafe extern "system" fn(u32, *mut u8) -> u32 = core::mem::transmute(read_usize(0x9670f8));
     let kind: unsafe extern "system" fn(usize) -> u32 = core::mem::transmute(read_usize(0x967100));
     let format: unsafe extern "C" fn(usize, usize, ...) -> i32 = core::mem::transmute(FN_CRT_SPRINTF);
@@ -223,6 +226,29 @@ pub(crate) unsafe fn check_game_cd(exigir: bool) {
 /// original's two-pass loop ([esp+0x24]; the 1st only sets the total 0x2d) runs the body once.
 /// Original: `load_game_data` (0x82a9c0, Setup.cpp, cdecl).
 pub(crate) unsafe extern "C" fn load_game_data(path: *const u8) -> u32 {
+    side_files::loading();
+    let r = load_game_data_file(path);
+    crate::tweaks::fornada::esquecer();
+    if r == 1 {
+        side_files::loaded(&path_of(path));
+        if on(Opt::RealAttendance) {
+            crate::tweaks::publico::carregou(&path_of(path));
+        }
+        crate::tweaks::elenco::carregou();
+    }
+    r
+}
+
+/// The file name the game passes: one byte per character, ending in a zero.
+unsafe fn path_of(path: *const u8) -> std::path::PathBuf {
+    if path.is_null() {
+        return Default::default();
+    }
+    core::ffi::CStr::from_ptr(path as *const _).to_bytes().iter().map(|&c| c as char).collect::<String>().into()
+}
+
+/// `load_game_data` itself, without the tweaks' own files.
+unsafe fn load_game_data_file(path: *const u8) -> u32 {
     let _whole = ReportTimer(std::time::Instant::now(), "load: load_game_data (total)");
     let translate: unsafe extern "C" fn(*mut u8, usize, ...) -> i32 = core::mem::transmute(FN_LANGLIB_SPRINTF);
     covered!("save load game");
@@ -669,8 +695,8 @@ pub(crate) unsafe extern "C" fn create_game_from_setup_file(cfg: *const u8, qst:
                 prepare_bench(true, 0x1c49, 0x1c5d);
             }
             let v = b.add(0x13);
-            let mut league = G_LEAGUE_WORLD_CUP_SETUP_FUNC;
-            while league < G_KEY_NATION_SETUP_FUNC_LOOP_END {
+            let mut league = 0xb63d68;
+            while league < 0xb64738 + 8 {
                 let n = u(league - 8) as usize;
                 if n != 0 && u(league) != 0 && (exe::crt_strstr((v) as usize, exe::nation_get_english_three_letter_name(n) as usize) != 0 || exe::nation_matches_region_filter(n, v) != 0) {
                     let m = (n + nation::LEAGUE_SELECTED) as *mut u8;
@@ -696,8 +722,8 @@ pub(crate) unsafe extern "C" fn create_game_from_setup_file(cfg: *const u8, qst:
                 prepare_bench(false, 0x1c92, 0x1ca3);
             }
             let v = b.add(0x13);
-            let mut league = G_LEAGUE_WORLD_CUP_SETUP_FUNC;
-            while league < G_KEY_NATION_SETUP_FUNC_LOOP_END {
+            let mut league = 0xb63d68;
+            while league < 0xb64738 + 8 {
                 let n = u(league - 8) as usize;
                 if n != 0 && u(league) != 0 && (exe::crt_strstr((v) as usize, exe::nation_get_english_three_letter_name(n) as usize) != 0 || exe::nation_matches_region_filter(n, v) != 0) {
                     let m = (n + nation::LEAGUE_SELECTED) as *mut u8;
@@ -931,6 +957,57 @@ pub(crate) const SAVE_STEPS: [SaveStep; 0x23] = [
 /// `general.dat`.
 /// Original: `save_game_data` (0x82e430, Setup.cpp, cdecl).
 pub(crate) unsafe extern "C" fn save_game_data(path: *const u8, a4: u32) -> u32 {
+    let r = save_game_data_file(path, a4);
+    if r == 1 && a4 == 0x16 {
+        if on(Opt::RealAttendance) {
+            crate::tweaks::publico::gravou(&path_of(path));
+        }
+        side_files::saved(&path_of(path));
+    }
+    r
+}
+
+/// The finished save `new` in the place of `old` in one step; a file that is held for a moment (a virus scanner, a cloud
+/// copy) is asked for again for 3 s. False: the old one stands.
+///
+/// Speed: the wait until the disk itself has the new save (11 of the 13 s of a save of 780 MB) is done beside the game;
+/// until then the old one stays as `NAME.sav.old`, for when the power goes in between. Where the old one cannot be kept
+/// so (no hard links on that disk) the wait comes first.
+unsafe fn put_save_in_place(new: *const u8, old: *const u8) -> bool {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn MoveFileExA(from: *const u8, to: *const u8, flags: u32) -> i32;
+    }
+    static WAIT: std::sync::Mutex<Option<std::thread::JoinHandle<()>>> = std::sync::Mutex::new(None);
+    let mut wait = WAIT.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(before) = wait.take() {
+        let _ = crate::timed!("save: wait for the one before", before.join());
+    }
+    let on_disk = |p: &std::path::Path| std::fs::OpenOptions::new().write(true).open(p).and_then(|f| f.sync_all());
+    let place = path_of(old);
+    let mut kept = place.clone().into_os_string();
+    kept.push(".old");
+    let _ = std::fs::remove_file(&kept);
+    if place.exists() && std::fs::hard_link(&place, &kept).is_err() {
+        let _ = on_disk(&path_of(new));
+    }
+    for _ in 0..30 {
+        if MoveFileExA(new, old, 1) != 0 { // MOVEFILE_REPLACE_EXISTING
+            *wait = Some(std::thread::spawn(move || {
+                if on_disk(&place).is_ok() {
+                    let _ = std::fs::remove_file(&kept);
+                }
+            }));
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    let _ = std::fs::remove_file(&kept);
+    false
+}
+
+/// `save_game_data` itself, without the tweaks' own files.
+unsafe fn save_game_data_file(path: *const u8, a4: u32) -> u32 {
     let _whole = ReportTimer(std::time::Instant::now(), "save: save_game_data (total)");
     let folder: unsafe extern "C" fn(usize, usize) -> *const u8 = core::mem::transmute(FN_UTILS_BUILD_FILE_PATH);
     let translate: unsafe extern "C" fn(*mut u8, usize, ...) -> i32 = core::mem::transmute(FN_LANGLIB_SPRINTF);
@@ -940,22 +1017,16 @@ pub(crate) unsafe extern "C" fn save_game_data(path: *const u8, a4: u32) -> u32 
     let kind = || if options() & 0x8000 != 0 { 3u32 } else { 4 };
     let sem_memoria = || read_u32(G_MEMORY_CHECK_ENABLED) != 0 && exe::os_get_free_memory_mb() < 1;
     write_u32(G_GAME_DATA_VERSION, 0xfffc1fb9);
-    if options() & 0x20000000 != 0 {
-        let foul = if exe::os_get_free_disk_space_mb(0) < 0x19 {
-            write_u32(G_GAME_IN_PROGRESS_FLAG, 1);
-            true
-        } else if sem_memoria() {
-            write_u32(G_GAME_SESSION_STARTED_FLAG, 1);
-            true
-        } else {
-            false
-        };
-        if foul {
-            if !path.is_null() {
-                exe::crt_remove(path);
-            }
-            return 0;
-        }
+    // correction: always the way of "Save Safely" (beside the old save, then in its place), with room asked for a second
+    // save of the old one's size; the old one is never deleted first (the original did so when the disk was full)
+    let old_mb = std::fs::metadata(path_of(path)).map_or(0, |m| (m.len() >> 20) as i32);
+    if exe::os_get_free_disk_space_mb(0) < 0x19 + old_mb {
+        write_u32(G_GAME_IN_PROGRESS_FLAG, 1);
+        return 0;
+    }
+    if sem_memoria() {
+        write_u32(G_GAME_SESSION_STARTED_FLAG, 1);
+        return 0;
     }
     let mut temporary = [0u8; 0x104];
     copy_text(temporary.as_mut_ptr(), folder(0x987da0, 0xad9c64));
@@ -964,30 +1035,21 @@ pub(crate) unsafe extern "C" fn save_game_data(path: *const u8, a4: u32) -> u32 
         return 0;
     }
     let mut local = [0u8; 0x104];
-    if options() & 0x20000000 != 0 {
+    {
         let (mut unidade, mut dir, mut nome, mut ext) = ([0u8; 0x104], [0u8; 0x104], [0u8; 0x100], [0u8; 0x100]);
         exe::crt_strtok((path) as usize, (unidade.as_mut_ptr()) as usize, (dir.as_mut_ptr()) as usize, nome.as_mut_ptr(), ext.as_mut_ptr());
         exe::crt_makepath(local.as_mut_ptr(), (unidade.as_ptr()) as usize, (dir.as_ptr()) as usize, 0xa81cf4, (ext.as_ptr()) as usize);
-    } else {
-        copy_text(local.as_mut_ptr(), path);
     }
     let l = local.as_ptr();
     if exe::utils_file_exists((l) as usize) != 0 && exe::crt_remove(l) == -1 {
         return 0;
     }
-    if options() & 0x40000000 != 0 {
-        if exe::os_get_free_disk_space_mb(0) < 0x19 {
-            write_u32(G_GAME_IN_PROGRESS_FLAG, 1);
-            exe::crt_remove(path);
-            return 0;
-        }
-        if sem_memoria() {
-            write_u32(G_GAME_SESSION_STARTED_FLAG, 1);
-            exe::crt_remove(path);
-            return 0;
-        }
+    ZIP_WRITE_FAILED.store(false, core::sync::atomic::Ordering::Relaxed);
+    // (0: a table or index.dat did not go out)
+    if crate::timed!("save: the database", exe::save_database_for_game(l, a4, kind())) == 0 {
+        exe::crt_remove(l);
+        return 0;
     }
-    exe::save_database_for_game(l, a4, kind());
     // disk and memory between the steps: sets the mark, deletes the working path and returns 0
     let falta_espaco = || {
         if exe::os_get_free_disk_space_mb(0) < 0x19 {
@@ -1103,7 +1165,7 @@ pub(crate) unsafe extern "C" fn save_game_data(path: *const u8, a4: u32) -> u32 
                 }
             }
             SaveStep::Competicoes => {
-                if exe::key_nation_save_all_comps() == 0 {
+                if crate::timed!("save: the competitions", exe::key_nation_save_all_comps()) == 0 {
                     setup_warning(0x2baa);
                     return 0;
                 }
@@ -1115,17 +1177,23 @@ pub(crate) unsafe extern "C" fn save_game_data(path: *const u8, a4: u32) -> u32 
     }
     exe::screenmanager_send_network_status_message(G_SCREEN_MANAGER, (text.as_ptr()) as usize, (0x25) as i32, 0x25, -1);
     let (t, row) = if options() & 0x8000 != 0 { (3, 0x2c82) } else { (4, 0x2c8a) };
-    if exe::zadd_matching_files(l, temporary.as_ptr(), 0xa813ac, a4, t) == 0 {
+    if crate::timed!("save: pack the .tmp files", exe::zadd_matching_files(l, temporary.as_ptr(), 0xa813ac, a4, t)) == 0 {
         save_error_box(row, 0xa817a4, 0x9c7774, 0x9c7680);
         return 0;
     }
-    exe::halloffame_save(u(G_HALL_OF_FAME) as usize);
-    exe::save_fifa_transfer_rules(l);
-    if options() & 0x20000000 != 0 {
-        if exe::utils_file_exists((path) as usize) != 0 && exe::crt_remove(path) == -1 {
-            save_error_box(0x2ca7, 0xa81cc0, 0x9af90c, 0x9af828);
-        }
-        exe::crt_rename(l, path);
+    crate::timed!("save: hall of fame and rules", {
+        exe::halloffame_save(u(G_HALL_OF_FAME) as usize);
+        exe::save_fifa_transfer_rules(l);
+    });
+    if ZIP_WRITE_FAILED.load(core::sync::atomic::Ordering::Relaxed) {
+        save_error_box(row, 0xa817a4, 0x9c7774, 0x9c7680);
+        exe::crt_remove(l);
+        return 0;
+    }
+    if !crate::timed!("save: put in place", put_save_in_place(l, path)) {
+        // (the new save stays beside it as temp_save_file)
+        save_error_box(0x2ca7, 0xa81cc0, 0x9af90c, 0x9af828);
+        return 0;
     }
     write_u32(G_GAME_HAS_SAVE_FILE_FLAG, 1);
     write_u32(G_GAME_UNSAVED_CHANGES_FLAG, 0);
@@ -1356,6 +1424,9 @@ pub(crate) unsafe fn copy_text(target: *mut u8, font: *const u8) {
 /// Original: `free_game_data` (0x82ff40, Setup.cpp, cdecl).
 pub(crate) unsafe extern "C" fn free_game_data(tela: u32) -> u32 {
     covered!("save free game data");
+    crate::tweaks::publico::liberou();
+    crate::tweaks::fornada::esquecer();
+    side_files::forget();
     // destrutor + delete + global zerado
     let objetos = |list: &[(usize, usize)]| {
         for &(g, destrutor) in list {
@@ -2579,14 +2650,14 @@ pub(crate) unsafe extern "C" fn setup_build_select_leagues_screen() {
     let list = area(current_human_display(), 0x6e, 0xaa, 0x30c, 0x217, 7, list_columns.as_mut_ptr() as usize, rows, 0, 2, 0, usize::MAX);
     let order = exe::key_nation_sorted_order(0);
     write_u32(G_SELECTED_NATION_COUNT, 0);
-    for k in 0..0x23 {
+    for k in 0..0x23 as _ {
         let n = read_usize(setup_league_entry(order, k));
         if n != 0 && read_u8(n + nation::LEAGUE_SELECTED) & 2 != 0 {
             setup_count(G_SELECTED_NATION_COUNT, 1);
         }
     }
     let mut row = 0usize;
-    for k in 0..0x23 {
+    for k in 0..0x23 as _ {
         let e = setup_league_entry(order, k);
         let n = read_usize(e);
         if n == 0 {
@@ -2898,15 +2969,16 @@ pub(crate) unsafe extern "C" fn setup_build_select_start_season_screen() {
     covered!("tel11_1 build start season");
     let format: unsafe extern "C" fn(usize, usize, ...) -> i32 = core::mem::transmute(FN_CRT_SPRINTF);
     let menu: unsafe extern "C" fn(i32, i32, i32, i32, i32, i32, i32, i32, usize, u32, u32) -> u32 = core::mem::transmute(FN_GUI_ADD_MENU_BUTTONS);
-    let mut items = [0u32; 0x23 * 0xd4 / 4];
+    let leagues = 0x23usize;
+    let mut items = [0u32; 0x37 * 0xd4 / 4];
     let base = items.as_mut_ptr() as usize;
-    exe::crt_vector_constructor_iterator(base, 0xd4, 0x23, 0x4568f0usize, 0x5a53c0usize);
+    exe::crt_vector_constructor_iterator(base, 0xd4, leagues as _, 0x4568f0usize, 0x5a53c0usize);
     exe::background_set_random_picture();
     setup_screen_header(0xa804ac); // "Select Start Season"
     let order = exe::key_nation_sorted_order(1);
     let mut count = 0usize;
     let mut bold = 0u32; // simplification: uninitialised in the original when the main nation has no item
-    for k in 0..0x23 {
+    for k in 0..leagues {
         let e = setup_league_entry(order, k);
         let n = Nation(read_usize(e));
         if n.is_null() || n.league_selected() & 2 == 0 {
@@ -2941,7 +3013,7 @@ pub(crate) unsafe extern "C" fn setup_build_select_start_season_screen() {
     }
     let back = (exe::screenmanager_is_back_unavailable(SCREEN_MANAGER, 0) == 0) as u32;
     exe::gui_add_back_next_buttons(back, 1);
-    exe::crt_vector_destructor_iterator(base, 0xd4, 0x23, 0x5a53c0usize);
+    exe::crt_vector_destructor_iterator(base, 0xd4, leagues as _, 0x5a53c0usize);
 }
 
 /// The Select Start Season screen's answer to item `item`: id 0xf makes the button's nation (its value; none without
@@ -3404,6 +3476,9 @@ pub(crate) unsafe extern "C" fn setup_build_manager_status_screen() {
                     append_text(SETUP_TEXT as *mut u8, found.as_ptr().add(k * 20));
                 }
             }
+            if let Some(named) = crate::net_play::shown_addresses().and_then(|a| std::ffi::CString::new(a).ok()) {
+                text(SETUP_TEXT, 0xa806c8, named.as_ptr());
+            }
             let w = exe::font_text_width(2usize, SETUP_TEXT as *const u8);
             screen_text(sm, 0x6e, 0x91, (w + 0x7e) as usize, 0xa5, 2, 0, 0xc, 2, yellow, SETUP_TEXT, 1);
             top = 0xaa;
@@ -3793,6 +3868,8 @@ pub(crate) unsafe extern "C" fn setup_handle_enter_name_input(item: u32) -> i32 
     }
     let slot = || read_i16(G_SCREEN_MANAGER_CURRENT_SLOT) as isize as usize;
     let manager_slot = || G_SCREEN_RECORDS_MANAGER + slot() * 0x300;
+    // the colours of the boxes below
+    let box_colours = || (setup_colour(G_GUI_COLOUR_PALE_GREY), setup_colour(G_GUI_COLOUR_DARK_RED));
     match setup_clicked_id(item16) as i16 as i32 {
         0x1a => {
             write_u8(typed(hm(), 0), 0);
@@ -3813,7 +3890,7 @@ pub(crate) unsafe extern "C" fn setup_handle_enter_name_input(item: u32) -> i32 
         -3 => {
             let manager = Staff(read_usize(manager_slot()));
             let (first, second) = (read_u8(manager.first_name()), read_u8(manager.second_name()));
-            let (pale, dark_red) = (setup_colour(G_GUI_COLOUR_PALE_GREY), setup_colour(G_GUI_COLOUR_DARK_RED));
+            let (pale, dark_red) = box_colours();
             if first != 0 && second != 0 {
                 if read_u8(exe::human_manager_get_password(hm(), 0)) != 0 && setup_texts_differ(exe::human_manager_get_password(hm(), 0), typed(hm(), 0)) {
                     write_u8(exe::human_manager_get_password(hm(), 0), 0);
@@ -4079,7 +4156,11 @@ pub(crate) unsafe extern "C" fn setup_build_select_team_screen() {
     let (grey, pale, green, yellow, black, orange) = (setup_colour(G_GUI_COLOUR_GREY), setup_colour(G_GUI_COLOUR_PALE_GREY),
         setup_colour(0xae31aa), setup_colour(G_GUI_COLOUR_YELLOW), setup_colour(G_GUI_COLOUR_BLACK), setup_colour(G_GUI_COLOUR_ORANGE));
     let mut top = 0x91;
-    if read_i32(G_SELECTED_NATION_COUNT) > 1 {
+    let any = on(Opt::ManageAnyTeam);
+    let national_teams_item = if any { crate::tweaks::elenco::selecoes() } else { 0 };
+    // with the "National teams" item the chooser is there with one nation too
+    let chooser_above = if any { 0 } else { 1 };
+    if read_i32(G_SELECTED_NATION_COUNT) > chooser_above {
         text(SETUP_TEXT, 0x9ca010); // "Nation"
         let nation_button = screen_button(sm, 0x6e, 0x91, 0xeb, 0xa5, 0x30, grey, 0xc, 1, pale, SETUP_TEXT, 0, 0);
         let popup = area(current_human_display(), 0, 0, 0, 0, 0, 0, 0, 0, 0x130, green, nation_button);
@@ -4117,6 +4198,9 @@ pub(crate) unsafe extern "C" fn setup_build_select_team_screen() {
                 }
             }
         }
+        if any {
+            nation_item(national_teams_item, popup);
+        }
         top = 0xaa;
     }
     let rows = ((0x207 - top) / exe::font_get_height(3)) as u8;
@@ -4130,10 +4214,13 @@ pub(crate) unsafe extern "C" fn setup_build_select_team_screen() {
     let mut k = 0;
     while k < read_i32(G_CLUB_COUNT) {
         let c = read_usize(G_CLUB_TABLE) + k as usize * club::SIZE;
-        if exe::club_can_be_managed(c) != 0
-            && exe::database_is_national_team(c) == 0
-            && listed_in_select_team(Club(c), shown, read_i32(G_SELECTED_NATION_COUNT) <= 1)
-        {
+        let listed = if any && shown == national_teams_item {
+            exe::database_is_national_team(c) != 0
+        } else {
+            ({ listed_in_select_team(Club(c), shown, read_i32(G_SELECTED_NATION_COUNT) <= chooser_above) })
+                && (any || exe::database_is_national_team(c) == 0)
+        };
+        if listed && exe::club_can_be_managed(c) != 0 {
             write_usize(clubs + count * 4, c);
             count += 1;
         }
@@ -4150,7 +4237,9 @@ pub(crate) unsafe extern "C" fn setup_build_select_team_screen() {
         button(sm, list, col, row, 1, 0, 1, 3, if human { yellow } else { pale }, SETUP_TEXT, 0x7d5, c);
         let n = read_usize(c + club::NATION);
         if exe::database_is_national_team(c) != 0 {
-            label(sm, list, col + 1, row, 1, 0, 0xc, 2, yellow, read_usize(n + nation::CONTINENT) + CONTINENT_SHORT_NAME);
+            let continent = read_usize(n + nation::CONTINENT);
+            let short = if continent == 0 { c"".as_ptr() as usize } else { continent + CONTINENT_SHORT_NAME };
+            label(sm, list, col + 1, row, 1, 0, 0xc, 2, yellow, short);
         } else {
             let side = exe::database_get_national_team(n);
             button(sm, list, col + 1, row, 1, 0, 0xc, 2, yellow, n + nation::THREE_LETTER_NAME, 0x7d5, side);
@@ -4574,6 +4663,10 @@ pub(crate) unsafe extern "C" fn game_settings_box_handle_input(item: u32) -> i32
         }
     };
     match setup_clicked_id(item) {
+        EXTRA_OPEN => {
+            open_extra_options_box();
+            -4
+        }
         0x27 => {
             defaults(config);
             -11
@@ -4610,6 +4703,144 @@ pub(crate) unsafe extern "C" fn game_settings_box_handle_input(item: u32) -> i32
         0x2d => {
             set_option(config, 0x2000);
             set_interval(config, exe::screenmanager_get_widget_action_data(SCREEN_MANAGER, raw));
+            -11
+        }
+        _ => 0,
+    }
+}
+
+/// Clicked ids of the Extra Options box (free in the Setup screens): its button in Game Settings, the page buttons
+/// (value = the page: 0 the groups, else 1 + group * 8 + its page) and an option (value = its number in `options::LIST`, times 2, plus the new state).
+pub(crate) const EXTRA_OPEN: u16 = 0x7f10;
+pub(crate) const EXTRA_PAGE: u16 = 0x7f11;
+pub(crate) const EXTRA_SET: u16 = 0x7f12;
+/// The background picture behind the panels: value = the new percentage.
+pub(crate) const EXTRA_PICTURE: u16 = 0x7f13;
+/// The screen size: value = its number in `options::SIZES`.
+pub(crate) const EXTRA_SIZE: u16 = 0x7f14;
+pub(crate) const EXTRA_ROWS: usize = 14;
+
+/// Opens the Extra Options box (not in the original): the options of `crate::options`, param 0 the page (0: the groups).
+pub(crate) unsafe fn open_extra_options_box() {
+    exe::screenmanager_open_screen(SCREEN_MANAGER, extra_options_box_build as *const () as usize,
+        extra_options_box_handle_input as *const () as usize, 1, 0usize, 0);
+}
+
+/// Builds the Extra Options box over the screen, like the Game Settings box: first the groups in two columns (CM patches and
+/// Modern UI), in a group its options with On and Off, the page buttons and Ok. It is part of the display list, so a network client gets it as any other screen.
+pub(crate) unsafe extern "C" fn extra_options_box_build() {
+    let add_area: DisplayListFn = core::mem::transmute(FN_DISPLAY_ADD_AREA);
+    let put = |t: &core::ffi::CStr| copy_text(SETUP_TEXT as *mut u8, t.as_ptr() as *const u8);
+    let groups = crate::options::GROUPS;
+    let at = exe::screenmanager_get_screen_param(SCREEN_MANAGER, 0);
+    let group = (at.wrapping_sub(1) < groups.len() * 8).then(|| (at - 1) / 8);
+    let options: Vec<_> = crate::options::LIST.iter().enumerate().filter(|(k, o)| group.is_some_and(|g| groups[g].1 == o.group)).collect();
+    // the two big layouts are one line, the screen size, above the group's options
+    let layouts = [crate::options::Opt::Resolution1080 as usize, crate::options::Opt::Resolution1680 as usize];
+    let size = options.iter().any(|(k, _)| layouts.contains(k));
+    let options: Vec<_> = options.into_iter().filter(|(k, _)| !layouts.contains(k)).collect();
+    // the group with the crests also has the background picture's line, under its options
+    let picture = options.iter().any(|(k, _)| *k == crate::options::Opt::Crests as usize);
+    let (count, pages) = (options.len() + size as usize, (options.len() + size as usize + picture as usize).div_ceil(EXTRA_ROWS).max(1));
+    let page = (at.wrapping_sub(1) % 8).min(pages - 1);
+    let (grey, pale, black) = (setup_colour(G_GUI_COLOUR_GREY), setup_colour(G_GUI_COLOUR_PALE_GREY), setup_colour(G_GUI_COLOUR_BLACK));
+    let (yellow, option) = (setup_colour(G_GUI_COLOUR_YELLOW), look_option() as usize);
+    exe::background_set_picture(0);
+    add_area(current_human_display(), 0, 0, 0x31f, 0x257, 1, 0, 1, 0, 2, 0, usize::MAX);
+    let background = exe::graphics_rgb_to_pixel(0, 0x38, 0, 0) as usize;
+    add_area(current_human_display(), 0x91, 0x32, 0x2e8, 0x225, 1, 0, 1, 0, 0x30, background, usize::MAX);
+    let half = |part: usize| if part == crate::options::MODERN_UI { "Modern UI" } else { "CM Patches" };
+    put(&std::ffi::CString::new(group.map_or("Extra Options".into(), |g| format!("{}: {}", half(groups[g].0), groups[g].1.to_string_lossy()))).unwrap());
+    exe::screenmanager_add_text_item(SCREEN_MANAGER, 0x9b, 0x3c, 0x2de, 0x69, 0x30, black as u32, 0xc, 4, pale as u32, SETUP_TEXT as u32, 1);
+    let (mut columns, mut heights) = ([5u8, 1, 1, 2], [1u8; EXTRA_ROWS]);
+    if group.is_none() {
+        let most = (0..2).map(|part| groups.iter().filter(|g| g.0 == part).count()).max().unwrap_or(0);
+        let area = add_area(current_human_display(), 0xaa, 0x78, 0x2cf, 0x1e8, 2, columns.as_mut_ptr().add(1) as usize, most + 1, heights.as_mut_ptr() as usize, 8, 0, usize::MAX);
+        for part in 0..2 {
+            put(&std::ffi::CString::new(half(part)).unwrap());
+            exe::screenmanager_add_area_text(SCREEN_MANAGER, area, part as u32, 0, 1, 0, 0xc, 3, yellow, SETUP_TEXT);
+            for (row, (g, (_, name))) in groups.iter().enumerate().filter(|(_, g)| g.0 == part).enumerate() {
+                put(name);
+                exe::screenmanager_add_area_button(SCREEN_MANAGER, area, part as u32, row as u32 + 1, 0x30, grey, 0xc, 2, pale, SETUP_TEXT, EXTRA_PAGE as u32, (1 + g * 8) as u32);
+            }
+        }
+    }
+    let area = if group.is_none() { 0 } else { add_area(current_human_display(), 0xaa, 0x78, 0x2cf, 0x1e8, 4, columns.as_mut_ptr() as usize, EXTRA_ROWS, heights.as_mut_ptr() as usize, 1, 0, usize::MAX) };
+    if size && page == 0 {
+        let ((w, h), waits) = crate::options::screen_size();
+        put(if waits { c"Screen Size (After Restart)" } else { c"Screen Size" });
+        exe::screenmanager_add_area_text(SCREEN_MANAGER, area, 0, 0, 1, 0, 1, 2, setup_colour(G_GUI_COLOUR_SILVER), SETUP_TEXT);
+        put(&std::ffi::CString::new(format!("{w} x {h}")).unwrap());
+        let b = exe::screenmanager_add_area_button(SCREEN_MANAGER, area, 3, 0, 0x30, grey, 0xc, 2, pale, SETUP_TEXT, 0, 0);
+        let menu = add_area(current_human_display(), 0, 0, 0, 0, 0, 0, 0, 0, 0x100030, setup_colour(G_GUI_COLOUR_GREEN), b);
+        let most = crate::apresentacao::screen_size();
+        for (k, (w, h)) in crate::options::SIZES.iter().enumerate().filter(|(k, s)| *k == 0 || s.0 <= most.0 && s.1 <= most.1) {
+            put(&std::ffi::CString::new(format!("{w} x {h} ({})", crate::options::layout_name(k))).unwrap());
+            settings_choice(menu, SETUP_TEXT, 1, EXTRA_SIZE as usize, k);
+        }
+    }
+    for (row, (k, o)) in options.into_iter().enumerate().map(|(n, o)| (n + size as usize, o)).filter(|(n, _)| n / EXTRA_ROWS == page) {
+        let row = (row % EXTRA_ROWS) as u32;
+        put(o.label);
+        exe::screenmanager_add_area_text(SCREEN_MANAGER, area, 0, row, 1, 0, 1, 2, setup_colour(G_GUI_COLOUR_SILVER), SETUP_TEXT);
+        for (column, state, name) in [(1u32, true, c"On"), (2, false, c"Off")] {
+            put(name);
+            if crate::options::value(k) == state {
+                exe::screenmanager_add_area_text(SCREEN_MANAGER, area, column, row, 0x221, yellow, 0xc, 2, yellow, SETUP_TEXT);
+            } else {
+                exe::screenmanager_add_area_button(SCREEN_MANAGER, area, column, row, 1, 0, 0xc, 2, option, SETUP_TEXT, EXTRA_SET as u32, (k * 2 + state as usize) as u32);
+            }
+        }
+        if o.when == crate::options::When::Restart {
+            put(c"After Restart");
+            exe::screenmanager_add_area_text(SCREEN_MANAGER, area, 3, row, 1, 0, 0xc, 1, pale, SETUP_TEXT);
+        }
+    }
+    if picture && count / EXTRA_ROWS == page {
+        let (row, percent) = ((count % EXTRA_ROWS) as u32, crate::options::picture_percent());
+        put(c"Background Behind The Panels");
+        exe::screenmanager_add_area_text(SCREEN_MANAGER, area, 0, row, 1, 0, 1, 2, setup_colour(G_GUI_COLOUR_SILVER), SETUP_TEXT);
+        for (column, name, value) in [(1u32, c"-", percent.saturating_sub(10)), (2, c"+", (percent + 10).min(100))] {
+            put(name);
+            exe::screenmanager_add_area_button(SCREEN_MANAGER, area, column, row, 1, 0, 0xc, 2, option, SETUP_TEXT, EXTRA_PICTURE as u32, value);
+        }
+        put(&std::ffi::CString::new(format!("{percent}%")).unwrap());
+        exe::screenmanager_add_area_text(SCREEN_MANAGER, area, 3, row, 1, 0, 0xc, 1, pale, SETUP_TEXT);
+    }
+    let mut buttons = [1u8, 1, 1];
+    let bottom = add_area(current_human_display(), 0x9b, 0x1fd, 0x2de, 0x21b, 3, buttons.as_mut_ptr() as usize, 1, 0, 1, 0, usize::MAX);
+    if group.is_some() {
+        put(if page > 0 { c"Previous" } else { c"Groups" });
+        exe::screenmanager_add_area_button(SCREEN_MANAGER, bottom, 0, 0, 0x30, grey, 0xc, 3, pale, SETUP_TEXT, EXTRA_PAGE as u32, if page > 0 { at - 1 } else { 0 } as u32);
+    }
+    if page + 1 < pages {
+        put(c"Next");
+        exe::screenmanager_add_area_button(SCREEN_MANAGER, bottom, 1, 0, 0x30, grey, 0xc, 3, pale, SETUP_TEXT, EXTRA_PAGE as u32, (at + 1) as u32);
+    }
+    put(c"Ok");
+    exe::screenmanager_add_area_button(SCREEN_MANAGER, bottom, 2, 0, 0x30, grey, 0xc, 3, pale, SETUP_TEXT, 0x29, 0);
+}
+
+/// The Extra Options box's answer: an option switches at once and is written to the file, a page button turns the
+/// page (both rebuild the box, -11), Ok closes it (-9).
+pub(crate) unsafe extern "C" fn extra_options_box_handle_input(item: u32) -> i32 {
+    let value = setup_clicked_value(item as i16);
+    match setup_clicked_id(item as i16) {
+        0x29 => -9,
+        EXTRA_PAGE => {
+            exe::screenmanager_set_screen_param(SCREEN_MANAGER, 0, value, 0);
+            -11
+        }
+        EXTRA_PICTURE => {
+            crate::options::set_picture_percent(value as u32);
+            -11
+        }
+        EXTRA_SIZE if value < crate::options::SIZES.len() => {
+            crate::options::set_screen_size(value);
+            -11
+        }
+        EXTRA_SET if value / 2 < crate::options::LIST.len() => {
+            crate::options::set(value / 2, value & 1 != 0);
             -11
         }
         _ => 0,
@@ -5301,6 +5532,9 @@ pub(crate) unsafe extern "C" fn create_game(_quick_start: u32) -> u32 {
             CreateStep::Clubs => create_game_clubs(),
         }
     }
+    if on(Opt::YouthIntake) {
+        crate::tweaks::fornada::antes_de_rodar();
+    }
     call(FN_GAME_RUN_TO_START_DATE);
     write_u32(G_GAME_DATA_LOADED_FLAG, 1);
     write_u32(G_GAME_HAS_SAVE_FILE_FLAG, 0);
@@ -5352,8 +5586,8 @@ pub(crate) unsafe extern "C" fn compare_create_game(quick_start: u32) -> u32 {
 pub(crate) unsafe extern "C" fn setup_set_game_start_date() -> u32 {
     covered!("tel13_1 game start date");
     let main = read_usize(G_MAIN_NATION);
-    for k in 0..KEY_NATION_ENTRY_COUNT {
-        let entry = G_LEAGUE_TABLE + k * KEY_NATION_RECORD_SIZE;
+    for k in 0..0x23 {
+        let entry = 0xb63d60 + k * KEY_NATION_RECORD_SIZE;
         let nation = read_usize(entry + KEY_NATION_RECORD_NATION);
         if nation == 0 {
             continue;
@@ -5400,8 +5634,8 @@ pub(crate) unsafe extern "C" fn build_comp_object_table() -> u32 {
         setup_warning(0x3896);
         return 0;
     }
-    for k in 0..KEY_NATION_ENTRY_COUNT {
-        let entry = G_LEAGUE_TABLE + k * KEY_NATION_RECORD_SIZE;
+    for k in 0..0x23 {
+        let entry = 0xb63d60 + k * KEY_NATION_RECORD_SIZE;
         if read_usize(entry + KEY_NATION_RECORD_COMPS) == 0 {
             continue;
         }
@@ -6383,7 +6617,7 @@ pub(crate) unsafe extern "C" fn game_settings_box_build() {
     let item: DisplayLineFn = core::mem::transmute(FN_DISPLAY_ADD_ITEM);
     if read_u8(G_SETTINGS_STATICS_GUARD) & 1 == 0 {
         write_u8(G_SETTINGS_STATICS_GUARD, read_u8(G_SETTINGS_STATICS_GUARD) | 1);
-        write_u16(G_SETTINGS_OPTION_COLOUR, exe::graphics_rgb_to_pixel(0, 0xc0, 0, 0) as u16);
+        write_u16(G_SETTINGS_OPTION_COLOUR, look_option());
     }
     let mut buttons: [u8; 7] = [3, 1, 0xc, 9, 1, 5, 1]; // the bottom buttons' 2 columns, then the list columns
     let mut toggles: [u8; 5] = [3, 1, 1, 1, 1];
@@ -6421,6 +6655,8 @@ pub(crate) unsafe extern "C" fn game_settings_box_build() {
     (exe::screenmanager_add_text_item(SCREEN_MANAGER, (0xa5) as i32 as u32, (y) as i32 as u32, (0x22b) as i32 as u32, (y + 0x14) as i32 as u32, 1, (0) as usize as u32, 1, 1, (silver) as usize as u32, (SETUP_TEXT) as usize as u32, 1) as usize);
     text(SETUP_TEXT, 0xa7e768); // "Reset"
     exe::screenmanager_add_button_item(SCREEN_MANAGER, 0x261, y, 0x2de, y + 0x14, 0x30, grey, 0xc, 1, pale, SETUP_TEXT, 0x27, 0);
+    copy_text(SETUP_TEXT as *mut u8, c"Extra Options".as_ptr() as *const u8);
+    exe::screenmanager_add_button_item(SCREEN_MANAGER, 0x1df, y, 0x25c, y + 0x14, 0x30, grey, 0xc, 1, pale, SETUP_TEXT, EXTRA_OPEN as u32, 0);
     let low = bottom - 0xa;
     let bottom_area = add_area(current_human_display(), 0x9b, (low - 0x1e) as usize, 0x2de, low as usize, 2, buttons.as_mut_ptr() as usize, 1, 0, 1, 0, usize::MAX);
     text(SETUP_TEXT, 0x98a1a0); // "Cancel"

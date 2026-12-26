@@ -1263,6 +1263,64 @@ pub(crate) unsafe fn training_edit_and_filter(session: usize, view: usize, top: 
     }
 }
 
+/// The squad list in the Modern UI: striped rows, bigger text, coloured morale, condition and "Inj", the form as bars.
+unsafe fn training_styled() -> bool {
+    on(Opt::ModernLook) && display_coords_scaled()
+}
+
+/// The list's font: one bigger when styled (with `BiggerText` every item grows already).
+unsafe fn training_font() -> u32 {
+    if training_styled() && !on(Opt::BiggerText) { 3 } else { 2 }
+}
+
+/// The colour of a morale of 0..20, by the words the game has for it.
+fn morale_colour(morale: i8) -> [i32; 3] {
+    match morale {
+        15.. => [0x4c, 0xc0, 0x7a],     // Very Good, Superb
+        12.. => [0x9c, 0xd0, 0x6c],     // Good
+        8.. => [0xb4, 0xb9, 0xc0],      // Ok
+        4.. => [0xe0, 0xa0, 0x40],      // Low
+        _ => [0xe0, 0x50, 0x48],        // Very Low
+    }
+}
+
+/// The colour of a form mark of 1 to 10: red through yellow to green.
+fn mark_colour(mark: i32) -> [i32; 3] {
+    match mark {
+        ..=3 => [0xc8, 0x4e, 0x44],
+        4..=5 => [0xd6, 0x86, 0x2e],
+        6 => [0xc4, 0xb0, 0x4e],
+        7..=8 => [0x7c, 0xb0, 0x58],
+        _ => [0x3e, 0xa8, 0x6a],
+    }
+}
+
+/// The drawings of the list: "tz:0" / "tz:1" a row's stripe, "fbars:8-7-5" the last marks as bars; false for another text.
+pub(crate) unsafe fn training_drawing(text: &[u8], [x1, y1, x2, y2]: [i32; 4]) -> bool {
+    if let Some(odd) = text.strip_prefix(b"tz:") {
+        let colour = if odd == b"1" { [0x2c, 0x32, 0x3b] } else { [0x1f, 0x23, 0x2a] };
+        paint([x1, y1, x2, y2], |_, _| (colour, 1.0));
+        return true;
+    }
+    let Some(marks) = text.strip_prefix(b"fbars:") else { return false };
+    let marks: Vec<i32> = core::str::from_utf8(marks).unwrap_or("").split('-').filter_map(|m| m.trim().parse().ok()).collect();
+    let n = marks.len() as i32;
+    if n == 0 {
+        return true;
+    }
+    let wide = ((x2 - x1 - 6) / n * 2 / 3).clamp(3, 9);
+    let gap = (wide / 2).max(2);
+    let (top, bottom) = (y1 + 2, y2 - 2);
+    let mut x = (x1 + x2 - n * wide - (n - 1) * gap) / 2;
+    for mark in marks {
+        let high = ((bottom - top) * mark.clamp(0, 10) / 10).max(3);
+        paint([x, top, x + wide - 1, bottom - 1], |_, _| ([0x36, 0x3c, 0x46], 1.0));
+        paint([x, bottom - high, x + wide - 1, bottom - 1], |_, _| (mark_colour(mark), 1.0));
+        x += wide + gap;
+    }
+    true
+}
+
 /// One row of the squad list: the player's schedule name (when its number is 2 or more), the status cell, the name (a
 /// kind 0x46 item with link 0xc and the person; grey when injured), then by view: General: positions, age, form,
 /// morale and condition ("Inj" when injured, else n%); Attributes: each attribute of the group in a colour by the
@@ -1275,34 +1333,45 @@ pub(crate) unsafe fn training_squad_row(session: usize, area: u32, row: u32, ent
     exe::training_manager_update_player_training(read_usize(G_TRAINING_MANAGER), person, 0);
     let number = read_i8(entry + 4);
     let name = if number > 1 { training_schedule(session, number) + TRAINING_SCHEDULE_NAME } else { 0 };
-    tel26_area_text([area, 0, row, 0x30, job_colour(G_GUI_COLOUR_DARK_BLUE), 0xc, 1, job_colour(G_GUI_COLOUR_PALE_GREY), name as u32]);
+    let (styled, font) = (training_styled(), training_font());
+    let kind = if styled { text_word([0xa8, 0xb4, 0xc4]) } else { job_colour(G_GUI_COLOUR_PALE_GREY) };
+    tel26_area_text([area, 0, row, 0x30, job_colour(G_GUI_COLOUR_DARK_BLUE), 0xc, 1, kind, name as u32]);
     let status = exe::get_player_status_code(person, club, (0) as u32 as usize);
     training_status_cell(area, row, person.addr(), club, status);
     exe::database_format_staff_name(person, TRAINING_TEXT_BUFFER, 0x7d0, 3);
     let ink = if status == 6 { job_colour(G_GUI_COLOUR_GREY) } else { job_colour(G_GUI_COLOUR_PALE_GREY) };
-    tel26_add_item(current_human_display(), [0x46, 0, 0, 0, 0, 2, row, 1, 0, 0, 1, 2, ink, text, 0, 0xc, person.addr() as u32, area]);
+    tel26_add_item(current_human_display(), [0x46, 0, 0, 0, 0, 2, row, 1, 0, 0, 1, font, ink, text, 0, 0xc, person.addr() as u32, area]);
     let view = read_usize(TRAINING_SQUAD_VIEW);
     let mut words = [0u8; 200];
     if read_u32(view) & 1 != 0 {
         exe::database_format_player_positions(person.player().addr(), (words.as_mut_ptr()) as *mut u8 as usize, 0xc8, 1);
         format(TRAINING_TEXT_BUFFER, 0x987ff0, words.as_ptr()); // "  %s"
-        tel26_area_text([area, 3, row, 1, 0, 1, 2, job_colour(JOB_COLOUR_BDE8), text]);
+        tel26_area_text([area, 3, row, 1, 0, 1, font, job_colour(JOB_COLOUR_BDE8), text]);
         format(TRAINING_TEXT_BUFFER, 0x98806c, (person.age() as i8) as i32); // "%d"
-        tel26_area_text([area, 4, row, 1, 0, 0xc, 2, job_colour(JOB_COLOUR_BDE8), text]);
+        tel26_area_text([area, 4, row, 1, 0, 0xc, font, job_colour(JOB_COLOUR_BDE8), text]);
         exe::playerstats_format_recent_ratings(read_usize(G_PLAYER_STATS), person.player().addr(), TRAINING_TEXT_BUFFER, 0x7d0);
-        tel26_area_text([area, 5, row, 1, 0, 0xc, 1, job_colour(G_GUI_COLOUR_YELLOW), text]);
+        let ratings = core::slice::from_raw_parts(TRAINING_TEXT_BUFFER as *const u8, c_string_len(TRAINING_TEXT_BUFFER));
+        if styled && ratings.iter().any(u8::is_ascii_digit) {
+            let bars = std::ffi::CString::new([b"fbars:", ratings.trim_ascii()].concat()).unwrap_or_default();
+            tel26_area_text([area, 5, row, PICTURE, 0, 0xc, 1, 0, bars.as_ptr() as u32]);
+        } else {
+            tel26_area_text([area, 5, row, 1, 0, 0xc, 1, job_colour(G_GUI_COLOUR_YELLOW), text]);
+        }
         // the original loads ecx with the contract manager; the routine is stdcall and does not read it
         let morale: unsafe extern "stdcall" fn(usize, *mut u8, u32) = core::mem::transmute(FN_CONTRACT_MANAGER_WRITE_MORALE_TEXT);
         morale(person.addr(), words.as_mut_ptr(), 0xc8);
         format(TRAINING_TEXT_BUFFER, 0x991944, words.as_ptr()); // "%s"
-        tel26_area_text([area, 6, row, 1, 0, 0xc, 2, job_colour(G_GUI_COLOUR_YELLOW), text]);
-        if exe::injury_get_player_injury_status(read_usize(G_INJURY), person) == 2 {
+        let morale_ink = if styled { text_word(morale_colour(person.player().player_morale())) } else { job_colour(G_GUI_COLOUR_YELLOW) };
+        tel26_area_text([area, 6, row, 1, 0, 0xc, font, morale_ink, text]);
+        let fit = if exe::injury_get_player_injury_status(read_usize(G_INJURY), person) == 2 {
             lang(TRAINING_TEXT_BUFFER, 0x98e98c); // "Inj"
+            [0xe0, 0x50, 0x48]
         } else {
             let condition = exe::injury_get_condition(read_usize(G_INJURY), person, 1);
             format(TRAINING_TEXT_BUFFER, 0x98e8d4, condition as i32); // "%d%%"
-        }
-        tel26_area_text([area, 7, row, 1, 0, 0xc, 2, job_colour(JOB_COLOUR_BDD4), text]);
+            condition_colour(condition as i32)
+        };
+        tel26_area_text([area, 7, row, 1, 0, 0xc, font, if styled { text_word(fit) } else { job_colour(JOB_COLOUR_BDD4) }, text]);
     } else if read_u32(view) & 4 != 0 && read_u8(table) != 0xff {
         let mut k = 0u8;
         while read_u8(table + k as usize) != 0xff {
@@ -1310,7 +1379,7 @@ pub(crate) unsafe fn training_squad_row(session: usize, area: u32, row: u32, ent
             format(TRAINING_TEXT_BUFFER, 0x98806c, exe::staff_get_player_attribute(person, attribute) as i32); // "%d"
             let delta = exe::training_manager_get_training_attribute_change(read_usize(G_TRAINING_MANAGER), person, read_u8(table + k as usize) as u32);
             let ink = if delta > 0 { colours.up } else if delta < 0 { colours.down } else { colours.same };
-            tel26_area_text([area, k as u32 + 3, row, 1, 0, 0xc, 2, ink, text]);
+            tel26_area_text([area, k as u32 + 3, row, 1, 0, 0xc, font, ink, text]);
             k = k.wrapping_add(1);
         }
     }
@@ -1361,7 +1430,7 @@ pub(crate) unsafe fn training_squad_list(session: usize, view: usize, squad: usi
         }
     }
     let height = bottom - y - 0x10;
-    let rows = (height / exe::font_get_height(2)) as u8;
+    let rows = (height / exe::font_get_height(training_font() as i32)) as u8;
     let row_height = ftol(height as f64 / rows as f64 + 0.5);
     let right = if (read_i16(shown) as i32) < rows as i32 { 0x30c } else { 0x2f6 };
     let general_weights: [u8; 13] = [0xa, 5, 0x1a, 0xc, 5, 0xa, 0xa, 6, 0, 0, 0, 0, 0xa];
@@ -1369,6 +1438,15 @@ pub(crate) unsafe fn training_squad_list(session: usize, view: usize, squad: usi
     // the attribute group; without a group bit the original keeps the stack dword whose low byte holds the rows
     let mut table = (top_area & 0xffff_ff00) as usize | rows as usize;
     let flags = read_u32(view);
+    // the stripes: an area of their own under the rows (areas are drawn in the order they are made, so before them)
+    if training_styled() {
+        let stripes = tel26_add_area(current_human_display(), [0x6e, (y + row_height + 8) as u32, 0x30c, (bottom - 8) as u32, 1, 0,
+            rows.wrapping_sub(1) as u32, 0, 1, 0, u32::MAX]);
+        for k in 0..rows.wrapping_sub(1) as u32 {
+            let text = if k % 2 == 1 { c"tz:1" } else { c"tz:0" };
+            tel26_area_text([stripes, 0, k, PICTURE, 0, 0xc, 1, 0, text.as_ptr() as u32]);
+        }
+    }
     if flags & 1 != 0 {
         let header = tel26_add_area(current_human_display(), [0x6e, (y + 8) as u32, right, (row_height + y + 7) as u32, 0xd,
             general_weights.as_ptr() as u32, 1, 0, 1, 0, u32::MAX]);

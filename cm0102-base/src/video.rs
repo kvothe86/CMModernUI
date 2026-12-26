@@ -165,6 +165,10 @@ unsafe extern "system" fn dd_create_surface(_this: *mut DirectDraw, desc: usize,
         return DDERR_INVALIDPARAMS;
     };
     let pixels = crate::ganchos::visivel(|| if primaria { Vec::new() } else { vec![0u16; (largura * altura) as usize] });
+    if !primaria {
+        crate::fina::frame(&pixels);
+        crate::hd::frame(&pixels, largura, altura);
+    }
     linha(&format!("video: superficie {} {}x{}", if primaria { "primaria" } else { "quadro" }, largura, altura));
     *saida = crate::ganchos::visivel(|| Box::into_raw(Box::new(Superficie { vtbl: vtable(1), refs: 1, primaria, largura, altura, pixels }))) as *mut c_void;
     DD_OK
@@ -238,9 +242,19 @@ unsafe extern "system" fn s_blt(this: *mut Superficie, ret_dest: usize, origem: 
         if !dest.primaria {
             let cor = ler(fx, 0x50) as u16; // DDBLTFX.dwFillColor
             let r = ret_ou_inteira(dest, ret_dest);
-            for y in r.top..r.bottom {
-                let ini = (y * dest.largura) as usize;
-                dest.pixels[ini + r.left as usize..ini + r.right as usize].fill(cor);
+            let quadro = dest.pixels.as_ptr() as usize;
+            let mut encher = || {
+                for y in r.top..r.bottom {
+                    let ini = (y * dest.largura) as usize;
+                    dest.pixels[ini + r.left as usize..ini + r.right as usize].fill(cor);
+                    crate::fina::filled(dest.pixels.as_ptr().add(ini + r.left as usize) as usize, (r.right - r.left).max(0) as usize, cor);
+                }
+            };
+            let caixa = [r.left, r.top, r.right - 1, r.bottom - 1];
+            if crate::hd::is_frame(quadro) && r.right > r.left && r.bottom > r.top {
+                crate::hd::both(caixa, encher, || crate::hd::fill(caixa, crate::fina::from_16(cor)));
+            } else {
+                encher();
             }
         }
         return DD_OK;

@@ -103,3 +103,43 @@ pub fn at_the_stop() {
         dump(y, "at the stop");
     }
 }
+
+/// Test only (`CM_TABLECHECK=1`): every league table against how it stood at the last call. `clubs`: the two whose result
+/// just went in; any other row that changed (not to nothing played: a new season) goes to the log, and so does a row of
+/// theirs that did not get exactly one match.
+pub unsafe fn watch_tables(place: &str, clubs: Option<(usize, usize)>) {
+    type Row = [u8; 0x26]; // +0x11 to +0x36 of a row: total, home and away
+    static TABLES: Mutex<BTreeMap<usize, BTreeMap<usize, Row>>> = Mutex::new(BTreeMap::new());
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if !*ON.get_or_init(|| std::env::var("CM_TABLECHECK").is_ok()) {
+        return;
+    }
+    use crate::motor::{League, league_table_row, G_COMP_OBJECT_COUNT, G_COMP_OBJECT_TABLE};
+    let word = |p: usize| (p as *const usize).read_unaligned();
+    let mut all = TABLES.lock().unwrap_or_else(|e| e.into_inner());
+    let (list, count) = (word(G_COMP_OBJECT_TABLE), word(G_COMP_OBJECT_COUNT));
+    for k in 0..count {
+        let comp = word(list + 4 * k);
+        if comp == 0 || word(comp + 4) == 0 {
+            continue;
+        }
+        let l = League(comp);
+        if l.comp_type() != 2 || l.table() == 0 {
+            continue;
+        }
+        let now: BTreeMap<usize, Row> = (0..l.club_count().max(0) as usize)
+            .map(|i| l.table() + i * league_table_row::SIZE)
+            .map(|r| (word(r), ((r + league_table_row::PLAYED) as *const Row).read_unaligned()))
+            .collect();
+        let before = all.insert(k, now.clone()).unwrap_or_default();
+        for (club, row) in &now {
+            let Some(old) = before.get(club).filter(|o| *o != row && *club != 0 && row[0] != 0) else { continue };
+            let own = clubs.is_some_and(|(h, a)| h == *club || a == *club);
+            if own && row[0] == old[0].wrapping_add(1) && row[0] == row[0xe].wrapping_add(row[0x1c]) {
+                continue;
+            }
+            let d = 0xae2c90usize as *const u16;
+            linha(&format!("table check {}-{} {place}: {} {}: {old:02x?} became {row:02x?}, clubs {:x?}", *d.add(1), *d, c_string(word(comp + 4) + 4), c_string(club + 0x38), clubs));
+        }
+    }
+}

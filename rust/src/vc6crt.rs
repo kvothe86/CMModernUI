@@ -193,11 +193,15 @@ pub unsafe extern "C" fn nh_malloc(size: usize, nh_flag: u32) -> usize {
 /// Original: `_heap_alloc` (0x944e84, cdecl), the system heap: the size rounded up to 16 bytes (0 counts as 1).
 pub unsafe extern "C" fn heap_alloc(size: usize) -> usize {
     if crate::parallel::in_task() {
-        return crate::parallel::task_alloc(size);
+        let p = crate::parallel::task_alloc(size);
+        crate::heap_check::fresh(p, size);
+        return p;
     }
     let n = (size.max(1) + 15) & !15;
     type HeapAlloc = unsafe extern "system" fn(usize, u32, usize) -> usize;
-    iat::<HeapAlloc>(IAT_HEAP_ALLOC)(rd(CRTHEAP), 0, n)
+    let p = iat::<HeapAlloc>(IAT_HEAP_ALLOC)(rd(CRTHEAP), if crate::simulation::target_date().is_some() { 8 } else { 0 }, n); // (a test run gets clean memory: every run reads the same)
+    crate::heap_check::fresh(p, n);
+    p
 }
 
 /// Original: `_callnewh` (0x94895b, cdecl): 1 if there is a new handler and it answered nonzero.
@@ -259,12 +263,16 @@ pub unsafe extern "C" fn realloc(p: usize, size: usize) -> usize {
         return 0;
     }
     let mut n = size;
+    let had = if crate::heap_check::fills() { msize(p) } else { usize::MAX };
     loop {
         if n <= 0xffff_ffe0 {
             n = (n.max(1) + 15) & !15;
             type HeapReAlloc = unsafe extern "system" fn(usize, u32, usize, usize) -> usize;
             let r = iat::<HeapReAlloc>(IAT_HEAP_REALLOC)(rd(CRTHEAP), 0, p, n);
             if r != 0 {
+                if n > had {
+                    crate::heap_check::fresh(r + had, n - had);
+                }
                 return r;
             }
         }
@@ -1511,12 +1519,14 @@ unsafe fn win_result(ok: i32) -> i32 {
 
 /// Original: `remove` (0x94643a, cdecl).
 pub unsafe extern "C" fn remove(path: usize) -> i32 {
+    crate::history_files::close_all();
     type DeleteFileA = unsafe extern "system" fn(usize) -> i32;
     win_result(iat::<DeleteFileA>(0x967178)(path))
 }
 
 /// Original: `rename` (0x945ba4, cdecl).
 pub unsafe extern "C" fn rename(from: usize, to: usize) -> i32 {
+    crate::history_files::close_all();
     type MoveFileA = unsafe extern "system" fn(usize, usize) -> i32;
     win_result(iat::<MoveFileA>(0x967170)(from, to))
 }

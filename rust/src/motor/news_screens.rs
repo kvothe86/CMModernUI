@@ -158,10 +158,15 @@ pub(crate) unsafe extern "C" fn news_screens_build_news_screen() {
     }
     let (mut top, mut bottom) = (0x50i32, 0x221i32);
     exe::gui_add_tab_bar(items.as_mut_ptr() as usize, 8, table as i8 as i32, &mut top, &mut bottom, 1);
-    let visible = (0x5a / exe::font_get_height(2)) as u8;
+    let inbox = on(Opt::NewsInbox);
+    let visible = if inbox { ((bottom - top - INBOX_LIST) / INBOX_ROW) as u8 } else { (0x5a / exe::font_get_height(2)) as u8 };
     // the original stores the row count over the reset parameter's slot: the dword carries its upper bytes
     let rows = (reset & 0xffff_ff00) | visible as u32;
-    let area = tel26_add_area(current_human_display(), [0x6e, top as u32, 0x30c, (top + 0x5a) as u32, 2, weights[2..].as_ptr() as u32, rows, 0, 1, 0, u32::MAX]);
+    let area = tel26_add_area(current_human_display(), if inbox {
+        [0x6e, (top + INBOX_LIST) as u32, INBOX_LEFT, bottom as u32, 1, 0, rows, 0, 0x10, text_word(GLASS), u32::MAX]
+    } else {
+        [0x6e, top as u32, 0x30c, (top + 0x5a) as u32, 2, weights[2..].as_ptr() as u32, rows, 0, 1, 0, u32::MAX]
+    });
     row = 0;
     let mut sel_row: i32 = -1;
     let mut shown = 0usize;
@@ -178,8 +183,12 @@ pub(crate) unsafe extern "C" fn news_screens_build_news_screen() {
         shown = news_screen_list_rows(list, count, manager.addr(), filter, k, sel, area, visible as i32, first, &mut row, &mut text_a, &mut text_b);
     }
     while row < visible as i32 {
-        tel26_area_text([area, 0, row as u32, 2, 0, 1, 2, job_colour(JOB_COLOUR_3184), 0]);
-        tel26_area_text([area, 1, row as u32, 2, 0, 1, 2, job_colour(JOB_COLOUR_3184), 0]);
+        // (no empty boxes under a short inbox in the calm look)
+        let style = if inbox && on(Opt::CalmLook) { 1 } else { 2 };
+        tel26_area_text([area, 0, row as u32, style, 0, 1, 2, job_colour(JOB_COLOUR_3184), 0]);
+        if !inbox {
+            tel26_area_text([area, 1, row as u32, 2, 0, 1, 2, job_colour(JOB_COLOUR_3184), 0]);
+        }
         row += 1;
     }
     if sel_row > -1 {
@@ -274,6 +283,31 @@ pub(crate) unsafe extern "C" fn news_screens_news_input(raw: u32) -> i32 {
     }
     if id() == 9 {
         set_screen_param(k, 0);
+        return -11;
+    }
+    if on(Opt::Teletext) && id() == super::ceefax::OPEN_BUTTON {
+        super::ceefax::open();
+        return -4;
+    }
+    if on(Opt::CupDraw) && (id() == super::cup_draw::FULL_DRAW || id() == super::cup_draw::FULL_DRAW_NUMBERED) {
+        super::cup_draw::open(tel26_item_value(item) as usize, id() == super::cup_draw::FULL_DRAW_NUMBERED);
+        return -4;
+    }
+    if id() == news_story::SCOUT_CHIP {
+        scout_page::scout_report_open(tel26_item_value(item) as usize);
+        return -4;
+    }
+    if id() == MARK_ALL_READ {
+        // (the whole inbox, not only what the filter shows)
+        let news = read_usize(G_NEWS);
+        if let Some(start) = news::manager_inbox_entry(news, human).map(|e| read_i32(e)).filter(|&s| s != -1) {
+            for item in (0..100).map(|k| news::inbox_news_item(news, start, k)) {
+                if read_u32(item + news_item::ID) != 0 && read_u32(item + news_item::READ) == 0 {
+                    exe::news_mark_item_read(news, human, read_u32(item + news_item::ID), 1);
+                }
+            }
+        }
+        set_screen_param(4, 1);
         return -11;
     }
     let urgent = id() == 5 || id() == 0x3e9 || (id() == 0x3e8 && {
@@ -374,8 +408,7 @@ pub(crate) unsafe extern "C" fn news_screens_build_send_message() {
     covered!("tel36_6 build send message");
     exe::background_set_staff_picture(addressee, 0, 0);
     let title = exe::get_game_title();
-    let fore = exe::get_heading_colour(1) as u32;
-    let back = exe::get_heading_colour(0) as u32;
+    let (fore, back) = (exe::get_heading_colour(1) as u32, exe::get_heading_colour(0) as u32);
     exe::screenmanager_add_screen_title(G_SCREEN_MANAGER, back, fore, title);
     exe::menubar_build(4, 0);
     if addressee != 0 {
@@ -623,7 +656,12 @@ pub(crate) unsafe fn news_screen_list_rows(list: usize, count: i32, manager: usi
                 (exe::date_get_short_date_string(d, JOB_TEXT, 0x7d0, 0xff) as u32);
                 NEWS_DATE_FONT_OTHER.read()
             };
-            tel26_area_text([area, 0, *row as u32, 0x30, job_colour(JOB_COLOUR_BE04), 0xc, font as u32, job_colour(JOB_COLOUR_3184), JOB_TEXT as u32]);
+            let inbox = on(Opt::NewsInbox);
+            let state = if read_u32(item + news_item::ID) == sel { "news:2" } else if read_u32(item + news_item::READ) != 0 { "news:0" } else { "news:1" };
+            let picture = if inbox { news_widget_text(state, item, JOB_TEXT, text_a) } else { Vec::new() };
+            if !inbox {
+                tel26_area_text([area, 0, *row as u32, 0x30, job_colour(JOB_COLOUR_BE04), 0xc, font as u32, job_colour(JOB_COLOUR_3184), JOB_TEXT as u32]);
+            }
             // the original keeps the colour word in the first id's slot: the dword carries its upper half
             let colour = (first & 0xffff_0000) | if read_u32(item + news_item::READ) != 0 { job_colour(NEWS_COLOUR_READ) } else { job_colour(JOB_COLOUR_3184) };
             let id = read_u32(item + news_item::ID);
@@ -631,7 +669,11 @@ pub(crate) unsafe fn news_screen_list_rows(list: usize, count: i32, manager: usi
                 covered!("tel28_3 inbox open item");
                 news_write_text(item, manager, text_a, 0, 0);
                 tel28_crt()(JOB_TEXT, 0xa694f4, text_a[0]); // "   %s"
-                tel26_area_text([area, 1, *row as u32, 0x210, job_colour(NEWS_COLOUR_OPEN), 1, 2, colour, JOB_TEXT as u32]);
+                if inbox {
+                    tel26_area_text([area, 0, *row as u32, PICTURE, 0, 1, 2, 0, picture.as_ptr() as u32]);
+                } else {
+                    tel26_area_text([area, 1, *row as u32, 0x210, job_colour(NEWS_COLOUR_OPEN), 1, 2, colour, JOB_TEXT as u32]);
+                }
                 if read_u32(item + news_item::READ) == 0 {
                     exe::news_mark_item_read(read_usize(G_NEWS), manager, read_u32(item + news_item::ID), 1);
                     set_screen_param(4, 1);
@@ -645,6 +687,8 @@ pub(crate) unsafe fn news_screen_list_rows(list: usize, count: i32, manager: usi
                 while (get_screen_param(p) as i32) + visible - 1 < *row {
                     set_screen_param(p, (get_screen_param(p) as i32 + 1) as isize as usize);
                 }
+            } else if inbox {
+                tel26_area_button([area, 0, *row as u32, PICTURE, 0, 1, 2, 0, picture.as_ptr() as u32, 2, id]);
             } else {
                 tel28_crt()(JOB_TEXT, 0xa694f4, text_a[0]); // "   %s"
                 tel26_area_button([area, 1, *row as u32, 2, 0, 1, 2, colour, JOB_TEXT as u32, 2, id]);
@@ -661,33 +705,88 @@ pub(crate) unsafe fn news_screen_list_rows(list: usize, count: i32, manager: usi
 /// Original: part of `news_screens_build_news_screen` (0x7881e0, news_screens.cpp).
 #[allow(clippy::too_many_arguments)]
 pub(crate) unsafe fn news_screen_lower(top: i32, bottom: i32, manager: usize, filter: usize, shown: usize, weights: u32, text_a: &mut [usize; 2], data: &mut u32, reset: u32) {
-    let y2 = top + 0x5f;
-    let filter_area = tel26_add_area(current_human_display(), [0x195, y2 as u32, 0x28f, (y2 + 0x14) as u32, 2, weights, 1, 0, 2, 0, u32::MAX]);
+    // the inbox: the filter over the list, the buttons under it, the story on the right with its action in its head
+    let inbox = on(Opt::NewsInbox);
+    let y2 = if inbox { top } else { top + 0x5f };
+    let teletext = on(Opt::Teletext);
+    let (fx1, fx2) = if inbox { (0x6e, if teletext { INBOX_LEFT - 0x54 } else { INBOX_LEFT }) } else { (0x195, 0x28f) };
+    if teletext {
+        let x = if inbox { INBOX_LEFT - 0x50 } else { 0xf0 };
+        tel26_add_button([x, y2 as u32, x + 0x50, (y2 + 0x14) as u32, 0x30, job_colour(G_GUI_COLOUR_BLACK), 0xc, 1, job_colour(G_GUI_COLOUR_YELLOW), c"Teletext".as_ptr() as u32, super::ceefax::OPEN_BUTTON as u32, 0]);
+    }
+    let filter_area = tel26_add_area(current_human_display(), [fx1, y2 as u32, fx2, (y2 + 0x14) as u32, 2, weights, 1, 0, 2, 0, u32::MAX]);
     tel28_lang()(JOB_TEXT, 0xa694e8); // "Filter :"
     tel26_area_text([filter_area, 0, 0, 1, 0, 0xc, 1, job_colour(JOB_COLOUR_3184), JOB_TEXT as u32]);
     tel26_add_item(current_human_display(), [0x80008, 0, 0, 0, 0, 1, 0, 1, 0, 0, 1, 1, job_colour(JOB_COLOUR_BDE8), filter as u32, 0x19, 9, 0, filter_area]);
-    tel28_lang()(JOB_TEXT, 0xa694dc); // "Next Unread"
-    if exe::news_count_unread(read_usize(G_NEWS), manager, 0) != 0 {
-        tel26_add_button([0x28f, y2 as u32, 0x30c, (y2 + 0x14) as u32, 0x30, job_colour(JOB_COLOUR_317E), 0xc, 1, job_colour(JOB_COLOUR_3184), JOB_TEXT as u32, 5, 0]);
-    } else {
-        tel28_text_item([0x28f, y2 as u32, 0x30c, (y2 + 0x14) as u32, 0x30, job_colour(JOB_COLOUR_317E), 0x2c, 1, job_colour(JOB_COLOUR_3184), JOB_TEXT as u32, 1]);
+    let unread = exe::news_count_unread(read_usize(G_NEWS), manager, 0) != 0;
+    let next = if inbox { [0xf2, y2 as u32 + 0x18, INBOX_LEFT, y2 as u32 + 0x2c] } else { [0x28f, y2 as u32, 0x30c, (y2 + 0x14) as u32] };
+    if inbox {
+        let f = [0x6e, next[1], 0xee, next[3], 0x30, job_colour(JOB_COLOUR_317E)];
+        let text = c"Mark all read".as_ptr() as u32;
+        if unread {
+            tel26_add_button([f[0], f[1], f[2], f[3], f[4], f[5], 0xc, 1, job_colour(JOB_COLOUR_3184), text, MARK_ALL_READ as u32, 0]);
+        } else {
+            tel28_text_item([f[0], f[1], f[2], f[3], f[4], f[5], 0x2c, 1, job_colour(JOB_COLOUR_3184), text, 1]);
+        }
     }
-    let y3 = y2 + 0x19;
-    let subject = tel26_add_area(current_human_display(), [0x6e, y3 as u32, 0x30c, (y3 + 0x23) as u32, 1, 0, 1, 0, 2, 0, u32::MAX]);
+    tel28_lang()(JOB_TEXT, 0xa694dc); // "Next Unread"
+    if unread {
+        tel26_add_button([next[0], next[1], next[2], next[3], 0x30, job_colour(JOB_COLOUR_317E), 0xc, 1, job_colour(JOB_COLOUR_3184), JOB_TEXT as u32, 5, 0]);
+    } else {
+        tel28_text_item([next[0], next[1], next[2], next[3], 0x30, job_colour(JOB_COLOUR_317E), 0x2c, 1, job_colour(JOB_COLOUR_3184), JOB_TEXT as u32, 1]);
+    }
+    let y3 = if inbox { top } else { y2 + 0x19 };
+    let left = if inbox { INBOX_LEFT + 10 } else { 0x6e };
+    let plain = if inbox { 0x10 } else { 2 };
+    let subject = tel26_add_area(current_human_display(), [left, y3 as u32, 0x30c, (y3 + 0x23) as u32, 1, 0, 1, 0, plain, text_word(GLASS), u32::MAX]);
     let mut row: i32 = 0;
     if shown != 0 {
         news_write_text(shown, manager, text_a, 0, 0);
-        news_text_draw(text_a, subject, 0x78, 0x302, &mut row, 3, job_colour(JOB_COLOUR_BDEC), 3);
+        if inbox {
+            let mut date = [0u8; 8];
+            let slice = read_u8(shown + news_item::DAY_SLICE) as u32;
+            exe::date_get_short_weekday_date_string_no_year(news_item_date(shown, &mut date) as *mut u32, JOB_TEXT, 0x7d0, slice);
+            let head = news_widget_text("story:", shown, JOB_TEXT, text_a);
+            tel28_text_item([left, y3 as u32, 0x30c - ACTION_WIDE, y3 as u32 + 0x23, PICTURE, 0, 1, 2, 0, head.as_ptr() as u32, 1]);
+        } else {
+            news_text_draw(text_a, subject, 0x78, 0x302, &mut row, 3, job_colour(JOB_COLOUR_BDEC), 3);
+        }
     }
     let y4 = y3 + 0x28;
+    let story = if inbox && shown != 0 { Some(news_story::read_story(shown, manager, text_a)) } else { None };
+    let foot = match &story {
+        Some(s) => s.foot(),
+        None => 0,
+    };
+    let (story_end, bottom) = (bottom, bottom - foot);
     let lines = ((bottom - y4 - 0x10) / exe::font_get_height(3)) as u8;
-    let body = tel26_add_area(current_human_display(), [0x6e, y4 as u32, 0x30c, bottom as u32, 1, 0, (reset & 0xffff_ff00) | lines as u32, 0, 2, 0, u32::MAX]);
+    let body = tel26_add_area(current_human_display(), [left, y4 as u32, 0x30c, bottom as u32, 1, 0, (reset & 0xffff_ff00) | lines as u32, 0, plain, if inbox { text_word(GLASS) } else { 0 }, u32::MAX]);
     row = 0;
     if shown != 0 {
+        if let Some(s) = story.as_ref().filter(|s| s.blocks) {
+            s.draw_blocks(left as i32 + 10, 0x302, y4 + 8, bottom);
+        }
+        let first = read_i16(current_human_display() + display_list::ITEM_COUNT);
         news_write_text(shown, manager, text_a, 1, 0);
-        news_text_draw(text_a, body, 0x78, NEWS_BODY_X2.read_unaligned(), &mut row, 3, job_colour(JOB_COLOUR_3184), 0);
+        if story.as_ref().is_none_or(|s| !s.blocks) {
+            news_text_draw(text_a, body, left + 10, NEWS_BODY_X2.read_unaligned(), &mut row, 3, job_colour(JOB_COLOUR_3184), 0);
+        }
+        if let Some(s) = &story {
+            news_story::colour_lines(first, text_a);
+            if foot != 0 {
+                tel26_add_area(current_human_display(), [left, bottom as u32, 0x30c, story_end as u32, 1, 0, 1, 0, plain, text_word(GLASS), u32::MAX]);
+                s.draw_foot(left as i32 + 6, 0x306, story_end);
+            }
+        }
+        let drawn = read_i16(current_human_display() + display_list::ITEM_COUNT);
+        super::cup_draw::story(shown, manager, left as i32 + 10, y4 + 8 + row * exe::font_get_height(3), bottom);
+        if let Some(s) = story.as_ref().filter(|s| !s.blocks && drawn == read_i16(current_human_display() + display_list::ITEM_COUNT)) {
+            // (the box's `lines` rows share its height; `row` of them hold the text)
+            super::news_facts::draw(s, left as i32 + 6, y4 + 8 + row * (bottom - y4) / (lines as i32).max(1), bottom);
+        }
     }
     let mut reply = 0u32;
+    let [ax1, ay1, ax2, ay2] = if inbox { [0x30c - ACTION_WIDE, y3 as u32 + 8, 0x308, y3 as u32 + 0x1c] } else { [0x6e, y2 as u32, 0xeb, (y2 + 0x14) as u32] };
     if shown != 0 {
         match news_item_action(shown, manager, data) {
             0 => {}
@@ -696,16 +795,18 @@ pub(crate) unsafe fn news_screen_lower(top: i32, bottom: i32, manager: usize, fi
                 if read_u16((NEWS_SLOT_REPLY_LOCK as isize + slot * 0x300) as usize) == 0 {
                     covered!("tel28_3 inbox reply button");
                     let style = if read_u32(read_usize(G_CONFIG) + 4) & NEWS_CONFIG_REPLY_STYLE != 0 { 0x802 } else { 2 };
-                    tel26_add_item(current_human_display(), [style, 0x6e, y2 as u32, 0xeb, (y2 + 0x14) as u32, 0, 0, 0x30, job_colour(JOB_COLOUR_317E), job_colour(JOB_COLOUR_317E),
-                        0xc, 1, job_colour(JOB_COLOUR_3184), JOB_TEXT as u32, 0, 3, *data, u32::MAX]);
+                    // (gold in the inbox: this one waits for an answer)
+                    let (face, words) = if inbox { (job_colour(G_GUI_COLOUR_YELLOW), job_colour(G_GUI_COLOUR_BLACK)) } else { (job_colour(JOB_COLOUR_317E), job_colour(JOB_COLOUR_3184)) };
+                    tel26_add_item(current_human_display(), [style, ax1, ay1, ax2, ay2, 0, 0, 0x30, face, face,
+                        0xc, 1, words, JOB_TEXT as u32, 0, 3, *data, u32::MAX]);
                     reply = 1;
                 } else {
                     set_screen_param(0x3b, 1);
-                    tel28_text_item([0x6e, y2 as u32, 0xeb, (y2 + 0x14) as u32, 0x30, job_colour(JOB_COLOUR_317E), 0x2c, 1, job_colour(JOB_COLOUR_3184), JOB_TEXT as u32, 1]);
+                    tel28_text_item([ax1, ay1, ax2, ay2, 0x30, job_colour(JOB_COLOUR_317E), 0x2c, 1, job_colour(JOB_COLOUR_3184), JOB_TEXT as u32, 1]);
                 }
             }
             _ => {
-                tel26_add_button([0x6e, y2 as u32, 0xeb, (y2 + 0x14) as u32, 0x30, job_colour(JOB_COLOUR_317E), 0xc, 1, job_colour(JOB_COLOUR_3184), JOB_TEXT as u32, 3, *data]);
+                tel26_add_button([ax1, ay1, ax2, ay2, 0x30, job_colour(JOB_COLOUR_317E), 0xc, 1, job_colour(JOB_COLOUR_3184), JOB_TEXT as u32, 3, *data]);
             }
         }
     }
@@ -748,6 +849,14 @@ pub(crate) unsafe fn tel28_text_item(f: [u32; 11]) -> u32 {
     let g: TextItem = core::mem::transmute(FN_SCREENMANAGER_ADD_TEXT_ITEM);
     g(G_SCREEN_MANAGER, f[0], f[1], f[2], f[3], f[4], f[5], f[6], f[7], f[8], f[9], f[10])
 }
+
+/// The inbox: where the list starts under the tabs, the height of a row, the right edge of the left column, the room of
+/// the story's action button and the click command of "Mark all read".
+const INBOX_LIST: i32 = 0x30;
+const INBOX_ROW: i32 = 23;
+const INBOX_LEFT: u32 = 0x172;
+const ACTION_WIDE: u32 = 0x82;
+const MARK_ALL_READ: u16 = 0x51;
 
 /// The length of the C string at `s` (the original's `repne scasb`).
 pub(crate) unsafe fn news_strlen(s: usize) -> usize {

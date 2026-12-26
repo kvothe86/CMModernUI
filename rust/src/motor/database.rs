@@ -1471,7 +1471,8 @@ pub(crate) unsafe extern "C" fn database_player_initialisation(data: usize) {
         } else {
             // ---- non-player only: an age outside 29..75 randomizes the birth date ----
             let age = age_at_date(Staff(p), data);
-            if age < 0x1d || age > 0x4b {
+            let (young, old) = if on(Opt::YoungAndOldStaff) { (0x14, 0x5a) } else { (0x1d, 0x4b) };
+            if age < young || age > old {
                 let a18 = read_i16(p + staff::AGE);
                 let year: u32 = if a18 > 0x76c && a18 < 0x7af { a18 as u16 as u32 } else { (exe::utils_random(0x1a) + 0x794) as u32 };
                 let month = exe::utils_random(0xb);
@@ -5065,8 +5066,10 @@ pub(crate) const LANGUAGE_FILES: [usize; 13] = [0x9b632c, 0x9b632c, 0x9b633c, 0x
 /// tells whether it exists; any other language, 0
 /// Original: `database_language_file_exists` (0x535930, Database.cpp, cdecl).
 pub(crate) unsafe extern "C" fn database_language_file_exists(language: i32) -> i32 {
-    match LANGUAGE_FILES.get(language as u32 as usize) {
-        Some(&nome) => exe::utils_file_exists(exe::utils_build_file_path(0x987da0, nome)), // "CM3_TEMP"
+    let mut file = LANGUAGE_FILES.get(language as usize).copied();
+
+    match file {
+        Some(nome) => exe::utils_file_exists(exe::utils_build_file_path(0x987da0, nome)), // "CM3_TEMP"
         None => 0,
     }
 }
@@ -6339,7 +6342,7 @@ pub(crate) unsafe extern "C" fn database_trim_senior_and_b_team_squads() {
                     }
                 }
                 let mut k = 99i8;
-                while k >= 0 && total > 48 { // the combined squad at 48
+                while k >= 0 && total > if on(Opt::BTeams50Players) { 50 } else { 48 } { // the combined squad at 48
                     let q = v[k as usize];
                     if q != 0 {
                         let g = goalkeeper(Staff(q));
@@ -6963,6 +6966,9 @@ pub(crate) unsafe extern "C" fn database_add_staff_to_club(club: usize, person: 
             person.set_job_for_club(c); // club and club role
         }
     }
+    if on(Opt::SquadGuard) {
+        crate::tweaks::elenco::limpar(club, person.addr(), "on joining");
+    }
     1
 }
 
@@ -7124,7 +7130,7 @@ pub(crate) unsafe extern "C" fn club_can_be_managed(club: usize) -> u8 {
     if *((table as isize).wrapping_add((comp as isize).wrapping_mul(4)) as *const u32) == 0 {
         return 0;
     }
-    (*((club.nation().addr() + nation::LEAGUE_SELECTED) as *const u8) & league_selected::PLAYABLE != 0) as u8
+    (on(Opt::ManageAnyTeam) || *((club.nation().addr() + nation::LEAGUE_SELECTED) as *const u8) & league_selected::PLAYABLE != 0) as u8
 }
 
 /// The inverse of `database_non_player_to_attribute_vector`: the low byte of each of the 21 three-byte cells of `array`
@@ -7451,6 +7457,11 @@ pub(crate) unsafe fn is_acceptable_name(name: usize) -> bool {
 /// not `exe::utils_random`).
 /// Original: `database_pick_first_name_for_nation` (0x539c60, Database.cpp, cdecl).
 pub(crate) unsafe extern "C" fn database_pick_first_name_for_nation(nation: usize) -> usize {
+    if on(Opt::OwnNames) {
+        if let Some(n) = crate::tweaks::nomes::primeiro_nome(nation) {
+            return n;
+        }
+    }
     let nation = Nation(nation);
     let row = |t: usize, i: i32| read_usize(t).wrapping_add((i as usize).wrapping_mul(60));
     if nation.is_null() {
@@ -7484,6 +7495,11 @@ pub(crate) unsafe extern "C" fn database_pick_first_name_for_nation(nation: usiz
 /// draws a second name for the nation, the same way
 /// Original: `database_pick_second_name_for_nation` (0x53a1b0, Database.cpp, cdecl).
 pub(crate) unsafe extern "C" fn database_pick_second_name_for_nation(nation: usize) -> usize {
+    if on(Opt::OwnNames) {
+        if let Some(n) = crate::tweaks::nomes::segundo_nome(nation) {
+            return n;
+        }
+    }
     let nation = Nation(nation);
     let row = |i: i32| read_usize(G_SECOND_NAME_TABLE).wrapping_add((i as usize).wrapping_mul(60));
     if nation.is_null() {
@@ -8284,7 +8300,7 @@ pub(crate) unsafe fn attribute_rating(v: f64) -> u8 {
     let z = (x * x * read_f64(rdata::F64_0_1) + x) * read_f64(rdata::F64_0_3333333333) + read_f64(rdata::F64_0_5); // arredonda;
     let (minimo, maximo) = (read_f64(rdata::F64_1), read_f64(rdata::F64_20));
     ftol(if z > minimo {
-        if z < maximo {
+        if z < maximo || on(Opt::AttributesOver20) {
             z
         } else {
             maximo
@@ -8651,7 +8667,9 @@ pub(crate) unsafe extern "thiscall" fn compare_eng_lng_load_tables(t: usize) -> 
 /// Writes the date the new transfer rules come into force (31 August 2001) into `date` (8 bytes, `Date::Date`
 /// `exe::date_date_549f70`(date, 31, 7, 2001, -1), months counted from 0).
 pub(crate) unsafe fn set_transfer_rule_change_date(date: usize) {
-    exe::date_date_549f70(date as *mut [u16; 4], 0x1f, 7, 0x7d1, u32::MAX); // 31 August 2001
+    // 31 August 2001; without unprotected contracts, a year that never comes (CM Patcher's 0x77d1)
+    let year = if on(Opt::NoUnprotectedContracts) { 0x77d1 } else { 0x7d1 };
+    exe::date_date_549f70(date as *mut [u16; 4], 0x1f, 7, year, u32::MAX);
 }
 
 /// True when the eng.lng header counts match the loaded tables: continents, nations, cities, stadiums and staff
@@ -8707,7 +8725,7 @@ pub(crate) unsafe extern "C" fn database_load_language_names(language: u32, two_
     covered!("sx08b_1 names reloaded");
     let mut path = [0u8; 0x104];
     let bar: u8;
-    if matches!(language, 0 | 1 | 11 | 12) {
+    if language == 0 || (matches!(language, 1 | 11 | 12)) {
         copy_c_string(path.as_mut_ptr() as usize, exe::utils_build_file_path(0x987da0usize, LANGUAGE_FILES[0])); // "CM3_TEMP"
         bar = (two_part_bar != 0) as u8;
         let t = read_usize(G_ENGLISH_NAME_TABLES);
@@ -8718,8 +8736,8 @@ pub(crate) unsafe extern "C" fn database_load_language_names(language: u32, two_
             write_usize(G_ENGLISH_NAME_TABLES, 0);
         }
     } else {
-        let file = match LANGUAGE_FILES.get(language as usize) {
-            Some(&f) => f,
+        let file = match LANGUAGE_FILES.get(language as usize).copied() {
+            Some(f) => f,
             None => {
                 covered!("sx08b_1 unknown language");
                 database_error_box(0x1e37);
@@ -9428,6 +9446,9 @@ pub(crate) unsafe fn trim_resize_tables(size: u32, old_count: i32, kept: i32, pl
         if virtual_staff < 0 {
             virtual_staff = 0;
         }
+    }
+    if on(Opt::YouthIntake) {
+        virtual_staff = crate::tweaks::fornada::extra_do_corte(virtual_staff, kept, players, prefs);
     }
     write_i32(G_PLAYER_DATA_COUNT, virtual_staff + players);
     write_i32(G_STAFF_COUNT, kept + virtual_staff);
@@ -11137,6 +11158,7 @@ pub(crate) unsafe fn load_db_read_tables(text: &[u8], step: &mut i32, source: us
         load_db_progress(text, *step);
         *step += 1;
         let e = LOAD_DB_INDEX + k * LOAD_DB_ENTRY_SIZE;
+        let k_is_staff = read_i32(e + LOAD_DB_ENTRY_TABLE_ID) == 6 && read_usize(LOAD_DB_STAFF_V1_TABLE) == 0 && read_usize(G_STAFF_TABLE) != 0;
         let read = |table: usize, reader: LoadDbReader| load_db_read_table(source, zip, e, table, reader);
         let ok = match read_i32(e + LOAD_DB_ENTRY_TABLE_ID) {
             0 => read(G_CLUB_TABLE, db_files_read_clubs),

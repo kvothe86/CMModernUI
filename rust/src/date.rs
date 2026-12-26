@@ -161,11 +161,12 @@ fn normalize_backward(mut day: i16, mut year: u16) -> (i16, u16) {
     }
 }
 
+/// The result goes to the static and to `ret`. `ret` never reads it back from the static: that is shared, and another match
+/// played at the same moment may have put its own date there (ages then came out wrong, differently on every run).
 unsafe fn store(st: *mut Data, ret: *mut Data, day: i16, year: u16) -> *mut Data {
-    (*st).year = year;
-    (*st).day = day;
-    (*st).is_leap_year = is_leap_year(year);
-    *ret = *st;
+    let result = Data { day, year, is_leap_year: is_leap_year(year) };
+    *st = result;
+    *ret = result;
     ret
 }
 
@@ -175,11 +176,10 @@ unsafe fn store(st: *mut Data, ret: *mut Data, day: i16, year: u16) -> *mut Data
 pub unsafe extern "thiscall" fn mais(this: *const Data, ret: *mut Data, n: u32) -> *mut Data {
     let st = prepare(&ST_PLUS);
     if (n as i16) < 0 {
-        let (mut t1, mut t2, mut t3) = (Data::default(), Data::default(), Data::default());
-        copia(st, &mut t1, this);
-        let r = menos(st, &mut t2, (n as i32).wrapping_neg() as u32);
-        copia(st, &mut t3, r);
-        *ret = *st;
+        let mut result = Data::default();
+        menos(this, &mut result, (n as i32).wrapping_neg() as u32);
+        *st = result;
+        *ret = result;
         return ret;
     }
     let (day, year) = normalize_forward((*this).day.wrapping_add(n as i16), (*this).year);
@@ -190,11 +190,10 @@ pub unsafe extern "thiscall" fn mais(this: *const Data, ret: *mut Data, n: u32) 
 pub unsafe extern "thiscall" fn menos(this: *const Data, ret: *mut Data, n: u32) -> *mut Data {
     let st = prepare(&ST_MINUS);
     if (n as i16) < 0 {
-        let (mut t1, mut t2, mut t3) = (Data::default(), Data::default(), Data::default());
-        copia(st, &mut t1, this);
-        let r = mais(st, &mut t2, (n as i32).wrapping_neg() as u32);
-        copia(st, &mut t3, r);
-        *ret = *st;
+        let mut result = Data::default();
+        mais(this, &mut result, (n as i32).wrapping_neg() as u32);
+        *st = result;
+        *ret = result;
         return ret;
     }
     let (day, year) = normalize_backward((*this).day.wrapping_sub(n as i16), (*this).year);

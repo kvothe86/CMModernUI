@@ -440,6 +440,11 @@ pub(crate) unsafe fn add_commentary_speed_row(list: usize, value: u16, v: u32, s
     row(current_human_display(), mark, 0, 0, 0, 0, 0, 0, 0x10, colour(0), colour(1), 1, 1, colour(2), 0xde1f64, 0, 0xc, value as usize, list)
 }
 
+/// The style of the match menu's control button (kick off, pause, go on) in screen mode `mode`: 4 the match runs.
+unsafe fn control_style(style: u32, mode: u8) -> usize {
+    menu_style(style as usize, if mode == 4 { MenuIcon::Pause } else { MenuIcon::Continue })
+}
+
 /// Builds the live match screen: team headers and score, commentary, clock, control, tactics buttons, commentary
 /// speeds, tabs, the selected tab panel, the stadium and the commentary panel.
 ///
@@ -518,13 +523,16 @@ pub(crate) unsafe extern "C" fn build_match_screen() {
     text_of_manager(sm, 0x64, 0xa, 0x1bc, 0x46, 0x30, cor_b as usize, 1, 7, cor_a as usize, BUF, 1);
     caixa(sm, 0x64, 0xa, 0x1bc, 0x46, 1, 0, 1, 7, 0, 0, 1, p.home_club() as usize);
     let r = if st.home_team() == 0xfd { format(BUF, 0x9b760c) } else { format(BUF, 0x98806c, st.home_team() as u32) };
-    text_of_manager(sm, 0x18f, 0xf, 0x1b7, 0x41, 0x30, colour_word(G_GUI_COLOUR_PALE_GREY), 0xc, 6, colour_with_high_bits(r as usize, G_GUI_COLOUR_BLACK), BUF, 1);
+    let tile = score_tile(colour_word(G_GUI_COLOUR_PALE_GREY), colour_with_high_bits(r as usize, G_GUI_COLOUR_BLACK));
+    text_of_manager(sm, 0x18f, 0xf, 0x1b7, 0x41, 0x30, tile.0, 0xc, 6, tile.1, BUF, 1);
     colours(p.away_club() as usize , st.away_kit() as usize, &mut cor_a, &mut cor_b);
     format_match_team_name(Club(p.away_club() as usize), p.away_side_mark());
     text_of_manager(sm, 0x1be, 0xa, 0x316, 0x46, 0x30, cor_b as usize, 1, 7, cor_a as usize, BUF, 1);
     caixa(sm, 0x1be, 0xa, 0x316, 0x46, 1, 0, 1, 7, 0, 0, 1, p.away_club() as usize);
     let r = if st.home_team() == 0xfd { format(BUF, 0x9b760c) } else { format(BUF, 0x98806c, st.away_team() as u32) };
-    text_of_manager(sm, 0x2e9, 0xf, 0x311, 0x41, 0x30, colour_word(G_GUI_COLOUR_PALE_GREY), 0xc, 6, colour_with_high_bits(r as usize, G_GUI_COLOUR_BLACK), BUF, 1);
+    let tile = score_tile(colour_word(G_GUI_COLOUR_PALE_GREY), colour_with_high_bits(r as usize, G_GUI_COLOUR_BLACK));
+    text_of_manager(sm, 0x2e9, 0xf, 0x311, 0x41, 0x30, tile.0, 0xc, 6, tile.1, BUF, 1);
+    match_crests(p.home_club() as usize, p.away_club() as usize);
     let aggregate = sx(p.addr() + live_match::HOME_AGGREGATE);
     if aggregate > -1 {
         let (a, b) = if p.state() != live_match_state::FULL_TIME {
@@ -547,14 +555,19 @@ pub(crate) unsafe extern "C" fn build_match_screen() {
     let r = text_of_cell(sm, clock, 0, 0, 0x1061, 0, 0xc, 5, colour_word(G_GUI_COLOUR_YELLOW), BUF);
     write_item(3, r);
     let setas = list(current_human_display(), 5, 0xa, 0x55, 0x24e, 2, 0, 0xd, 0, 1, 0, MENOS1);
-    if read_i32(G_FONT_MODE) != -1 {
+    if on(Opt::ModernLook) {
+        for (column, icon, id) in [(0, MenuIcon::Back, -2isize), (1, MenuIcon::Forward, -3)] {
+            cell(sm, setas, column, 1, menu_style(0x1021, icon), 0, 0xc, 1, colour_word(G_GUI_COLOUR_YELLOW), c"".as_ptr() as usize, id as usize, 0);
+        }
+    } else if read_i32(G_FONT_MODE) != -1 {
         format(BUF, 0x99ec1c, 0x28);
         cell(sm, setas, 0, 1, 0x1021, 0, 0xc, 0, colour_word(G_GUI_COLOUR_YELLOW), BUF, (-2isize) as usize, 0);
     } else {
         // the original pushes eax with [0x9cc2c4] = −1 above the colour
         cell(sm, setas, 0, 1, 0x1021, 0, 0xc, 1, colour_with_high_bits(MENOS1, G_GUI_COLOUR_PALE_GREY), 0xa16444, (-2isize) as usize, 0);
     }
-    if read_i32(G_FONT_MODE) != -1 {
+    if on(Opt::ModernLook) {
+    } else if read_i32(G_FONT_MODE) != -1 {
         format(BUF, 0x99ec1c, 0x29);
         cell(sm, setas, 1, 1, 0x1021, 0, 0xc, 0, colour_word(G_GUI_COLOUR_YELLOW), BUF, (-3isize) as usize, 0);
     } else {
@@ -565,7 +578,7 @@ pub(crate) unsafe extern "C" fn build_match_screen() {
     // of the variable that held the attendance)
     let mut marks: u32 = 0;
     exe::match_screens_get_match_control_label(mode as u32, espectadores, BUF, 0x7d0, &mut marks);
-    let r = row(current_human_display(), 2, 0, 0, 0, 0, 0, 2, marks as usize, 0, 0, 0xc, 1, colour_with_high_bits(espectadores, G_GUI_COLOUR_PALE_GREY), BUF, 0, 2, 0, clock);
+    let r = row(current_human_display(), 2, 0, 0, 0, 0, 0, 2, control_style(marks, mode), 0, 0, 0xc, 1, colour_with_high_bits(espectadores, G_GUI_COLOUR_PALE_GREY), BUF, 0, 2, 0, clock);
     write_item(4, r);
 
     // the tactical buttons of both teams (the one of parameter 0x15 marked)
@@ -576,9 +589,9 @@ pub(crate) unsafe extern "C" fn build_match_screen() {
         let r = if t.addr() == p15 {
             // for the second team the original pushes the colour over the team pointer (eax)
             let colour = if k == 4 { colour_with_high_bits(t.addr(), G_GUI_COLOUR_PALE_GREY) } else { colour_word(G_GUI_COLOUR_PALE_GREY) };
-            cell(sm, clock, 0, k, 0x1061, 0, 0xc, 1, colour, BUF, 1, t.addr())
+            cell(sm, clock, 0, k, menu_style(0x1061, MenuIcon::Tactics), 0, 0xc, 1, colour, BUF, 1, t.addr())
         } else {
-            cell(sm, clock, 0, k, 0x1021, 0, 0xc, 1, colour_word(G_GUI_COLOUR_PALE_GREY), BUF, 1, t.addr())
+            cell(sm, clock, 0, k, menu_style(0x1021, MenuIcon::Tactics), 0, 0xc, 1, colour_word(G_GUI_COLOUR_PALE_GREY), BUF, 1, t.addr())
         };
         write_item(param, r);
     }
@@ -589,8 +602,14 @@ pub(crate) unsafe extern "C" fn build_match_screen() {
         || (exe::human_manager_is_human_club(p.home_club() as usize , 0, 1, 0, 0) == 0 && exe::human_manager_is_human_club(p.away_club() as usize , 0, 1, 0, 0) == 0);
     if mostrar {
         text(BUF, 0xa16414);
-        let r = row(current_human_display(), 0x82, 0, 0, 0, 0, 0, 5, 0x1021, 0, 0, 0xc, 1, colour_with_high_bits(p15, G_GUI_COLOUR_PALE_GREY), BUF, 0, 0, 0, clock);
+        let r = row(current_human_display(), 0x82, 0, 0, 0, 0, 0, 5, menu_style(0x1021, MenuIcon::Speed), 0, 0, 0xc, 1, colour_with_high_bits(p15, G_GUI_COLOUR_PALE_GREY), BUF, 0, 0, 0, clock);
         let v = list(current_human_display(), 0, 0, 0, 0, 0, 0, 0, 0, 0x30, colour_word(0xae31aa), r);
+        let extra = on(Opt::ExtraSpeeds).then(|| {
+            text(BUF, c"  Hyperspeed".as_ptr() as usize);
+            let hyperspeed = add_commentary_speed_row(v, HYPERSPEED as u16, speed(), (0, 1));
+            text(BUF, c"  Superfast".as_ptr() as usize);
+            (hyperspeed, add_commentary_speed_row(v, SUPERFAST as u16, speed(), (0, 1)))
+        });
         text(BUF, 0xa16408);
         let very_fast = add_commentary_speed_row(v, 0x14, speed(), (0, 1));
         text(BUF, 0xa16400);
@@ -603,6 +622,8 @@ pub(crate) unsafe extern "C" fn build_match_screen() {
         let muito_lenta = add_commentary_speed_row(v, 0x96, speed(), (2, 0));
         // the focus goes to the row above the current one (very slow to very fast and those outside the table)
         let foco = match speed() as i16 {
+            s if s == SUPERFAST as i16 && extra.is_some() => extra.unwrap().0,
+            0x14 if extra.is_some() => extra.unwrap().1,
             0x37 => very_fast,
             0x5a => fast,
             0x7d => average,
@@ -614,6 +635,9 @@ pub(crate) unsafe extern "C" fn build_match_screen() {
         write_u8(d + display::FOCUS_FLAGS, 0x20);
         let commentator = rd((p.engine() as usize) + engine::COMMENTATOR);
         write_u8(commentator + match_events_fields::COMMENTARY_SPEED, speed() as u8);
+        if can_play_instantly(p.engine() as usize, mode as u8) {
+            instant_result_row(clock);
+        }
     }
     write_u8(exe::get_human_manager_record(0), 3);
 
@@ -879,7 +903,7 @@ pub(crate) unsafe extern "C" fn handle_match_screen_input(item: u32) -> i32 {
                 set_screen_param(7, 1);
                 let play = rd(m + 1);
                 let code = read_u16(play);
-                if matches!(code, 0x1ff8 | 0x1ff7 | 0x1ff5 | 0x1ff6 | 0x1f56) {
+                if matches!(code, 0x1ff8 | 0x1ff7 | 0x1ff5 | 0x1ff6 | 0x1f56) || code == 0x1f58 && on(Opt::PauseOnMinorInjury) {
                     let t = t_of_menu(0x1c);
                     if pm.r#match() != 0 && t != 0 && rb(rd(m + 1) + 6) == 0 {
                         mark_se_of_human(t, &mut p15);
@@ -916,7 +940,7 @@ pub(crate) unsafe extern "C" fn handle_match_screen_input(item: u32) -> i32 {
             if g(G_MATCH_SCREEN_VIEW_CHANGED_FLAG) == 0 {
                 let mut colour: u32 = 0;
                 exe::match_screens_get_match_control_label(mode as u32, m, BUF, 0x7d0, &mut colour);
-                exe::screenmanager_set_widget_style(sm, p4 as u32, colour);
+                exe::screenmanager_set_widget_style(sm, p4 as u32, control_style(colour, mode) as u32);
                 exe::screenmanager_set_widget_text(sm, p4 as u32, BUF);
                 por(G_MATCH_SCREEN_PANEL_REFRESHED_FLAG, 1);
             }
@@ -978,8 +1002,8 @@ pub(crate) unsafe extern "C" fn handle_match_screen_input(item: u32) -> i32 {
         }
         if target != p15 {
             if g(G_MATCH_SCREEN_VIEW_CHANGED_FLAG) == 0 {
-                exe::screenmanager_set_widget_style(sm, p5 as u32, if t_of_menu(0x1c) == target { 0x1061 } else { 0x1021 });
-                exe::screenmanager_set_widget_style(sm, p6 as u32, if t_of_menu(0x20) == target { 0x1061 } else { 0x1021 });
+                exe::screenmanager_set_widget_style(sm, p5 as u32, menu_style(if t_of_menu(0x1c) == target { 0x1061 } else { 0x1021 }, MenuIcon::Tactics) as u32);
+                exe::screenmanager_set_widget_style(sm, p6 as u32, menu_style(if t_of_menu(0x20) == target { 0x1061 } else { 0x1021 }, MenuIcon::Tactics) as u32);
                 por(G_MATCH_SCREEN_PANEL_REFRESHED_FLAG, 1);
             }
             set_screen_param(0x15, target);
@@ -987,7 +1011,11 @@ pub(crate) unsafe extern "C" fn handle_match_screen_input(item: u32) -> i32 {
     }
 
     if item16 != -1 {
-        if display_item_id(item16) == 2 {
+        let instantly = display_item_id(item16) == INSTANT_ITEM as u16 && can_play_instantly(pm.addr(), mode);
+        if instantly {
+            play_instantly(pm.addr());
+        }
+        if display_item_id(item16) == 2 || instantly {
             match mode {
                 2 | 3 => {
                     set_screen_param(1, 4);
@@ -1187,14 +1215,17 @@ pub(crate) unsafe extern "C" fn build_match_details_screen() {
     text_of_manager(sm, 0x64, 0xa, 0x1bc, 0x46, 0x30, cor_b as usize, 1, 7, cor_a as usize, BUF, 1);
     caixa(sm, 0x64, 0xa, 0x1bc, 0x46, 1, 0, 1, 7, 0, 0, 2, read_usize(reg + fixture::HOME_CLUB));
     let r = if read_u8(photo + match_record::HOME_TEAM) == 0xfd { text(BUF, 0xa164c4, 0xad9c64) } else { format(BUF, 0x98806c, read_u8(photo + match_record::HOME_TEAM) as u32) };
-    text_of_manager(sm, 0x18f, 0xf, 0x1b7, 0x41, 0x30, colour_word(G_GUI_COLOUR_PALE_GREY), 0xc, 6, colour_with_high_bits(r as usize, G_GUI_COLOUR_BLACK), BUF, 1);
+    let tile = score_tile(colour_word(G_GUI_COLOUR_PALE_GREY), colour_with_high_bits(r as usize, G_GUI_COLOUR_BLACK));
+    text_of_manager(sm, 0x18f, 0xf, 0x1b7, 0x41, 0x30, tile.0, 0xc, 6, tile.1, BUF, 1);
     // the second team’s kit byte goes in a dirty (extended) ecx
     colours(read_usize(reg + fixture::AWAY_CLUB), read_u8(photo + match_record::AWAY_KIT) as usize, &mut cor_a, &mut cor_b);
     format(BUF, 0x987ff0, read_usize(reg + fixture::AWAY_CLUB) + club::SHORT_NAME);
     text_of_manager(sm, 0x1be, 0xa, 0x316, 0x46, 0x30, cor_b as usize, 1, 7, cor_a as usize, BUF, 1);
     caixa(sm, 0x1be, 0xa, 0x316, 0x46, 1, 0, 1, 7, 0, 0, 2, read_usize(reg + fixture::AWAY_CLUB));
     let r = if read_u8(photo + match_record::HOME_TEAM) == 0xfd { text(BUF, 0xa164c4, 0xad9c64) } else { format(BUF, 0x98806c, read_u8(photo + match_record::AWAY_TEAM) as u32) };
-    text_of_manager(sm, 0x2e9, 0xf, 0x311, 0x41, 0x30, colour_with_high_bits(r as usize, G_GUI_COLOUR_PALE_GREY), 0xc, 6, colour_word(G_GUI_COLOUR_BLACK), BUF, 1);
+    let tile = score_tile(colour_with_high_bits(r as usize, G_GUI_COLOUR_PALE_GREY), colour_word(G_GUI_COLOUR_BLACK));
+    text_of_manager(sm, 0x2e9, 0xf, 0x311, 0x41, 0x30, tile.0, 0xc, 6, tile.1, BUF, 1);
+    match_crests(read_usize(reg + fixture::HOME_CLUB), read_usize(reg + fixture::AWAY_CLUB));
     let aggregate = sx(reg + fixture::HOME_AGGREGATE);
     if aggregate > -1 {
         text(BUF, 0xa16454, aggregate, sx(reg + fixture::AWAY_AGGREGATE));
@@ -1275,7 +1306,11 @@ pub(crate) unsafe extern "C" fn refresh_possession_bar() {
         exe::database_get_club_kit_colours(club(0), e.home_kit() as u32, &mut c1, &mut c1b);
         exe::database_get_club_kit_colours(club(4), e.away_kit() as u32, &mut c2, &mut c2b);
         let v = e.home_recent_possession();
-        if copy.is_null() || v != copy.home_recent_possession() {
+        if on(Opt::MatchOverview) {
+            if match_strip_changed(copy.addr(), e.addr()) {
+                exe::screenmanager_set_widget_text(sm, item, match_strip(e.addr(), true).as_ptr() as usize);
+            }
+        } else if copy.is_null() || v != copy.home_recent_possession() {
             let p = if v == 0 || e.away_recent_possession() == 0 { 0x32 } else { v as i32 };
             format(BUF, FORMAT_PCT, p);
             let x = p * 0x1b4 / 100 + 0x115;
@@ -1355,7 +1390,11 @@ pub(crate) unsafe extern "C" fn draw_match_overview_panel(top: *mut i32, base: *
     let item16 = |r: usize| r as u16 as i16 as i32 as usize;
 
     let mut colunas3: [u8; 4] = [1, 1, 1, 0];
-    let mut colunas4: [u8; 4] = [2, 1, 2, 1];
+    let mut colunas4: [u8; 6] = if on(Opt::MatchOverview) { [1, 12, 7, 1, 12, 7] } else { [2, 1, 2, 1, 0, 0] };
+    let page = on(Opt::MatchOverview);
+    let (half, icon) = if page { (3u32, 1u32) } else { (2, 0) }; // the away side's first column and the one of a name
+    let work_text = || core::slice::from_raw_parts(BUF as *const u8, c_string_len(BUF)).to_vec();
+    let place;
     let p0 = LiveMatch(get_screen_param(0));
     let period = get_screen_param(1) as u8;
     let base0 = *base;
@@ -1394,11 +1433,18 @@ pub(crate) unsafe extern "C" fn draw_match_overview_panel(top: *mut i32, base: *
             }
         }
         let t = *top;
-        txt(sm, 0x6e, z(t), 0x30c, z(t + 0x23), 2, 0, 0xc, 3, colour_word(G_GUI_COLOUR_YELLOW), BUF, 1);
+        place = work_text();
+        if !page {
+            txt(sm, 0x6e, z(t), 0x30c, z(t + 0x23), 2, 0, 0xc, 3, colour_word(G_GUI_COLOUR_YELLOW), BUF, 1);
+        }
         *top += 0x28;
         part = p0.addr() + live_match::FIXTURE;
         if read_u32(e + match_record::SHOOTOUT) == 0 {
             // the possession bar
+            if page {
+                set_screen_param(0x21, item16(strip_item(*base - STRIP + 1, *base, e, true)));
+                *base -= STRIP - 0x37;
+            } else {
             let b = *base;
             list(current_human_display(), 0x6e, z(b - 0x36), 0x30c, z(b), 1, 0, 1, 0, 2, 0, MAX);
             // 0x53b640 writes u16; the rest of the original’s variable is stack garbage (only the word counts)
@@ -1418,6 +1464,7 @@ pub(crate) unsafe extern "C" fn draw_match_overview_panel(top: *mut i32, base: *
             let r = txt(sm, 0x1ef, z(b - 0x23), 0x2c9, z(b - 0x14), 0x10, c64 as usize, 0xc, 1, c5c as usize, 0, 1);
             row(current_human_display(), 1, 0x1ef, z(b - 0x23), 0x1ef, z(b - 0x20), 0, 0, 0x400, colour_with_high_bits(r, G_GUI_COLOUR_BLACK), 0, 0, 0, 0, 0, 0, 0, 0, MAX);
             set_screen_param(0x22, z(*base));
+            }
             *base -= 0x37;
             // the commentary box
             let t = *top;
@@ -1449,10 +1496,17 @@ pub(crate) unsafe extern "C" fn draw_match_overview_panel(top: *mut i32, base: *
             text(BUF, 0x99c1a4);
         }
         let t = *top;
-        txt(sm, 0x6e, z(t), 0x30c, z(t + 0x23), 2, 0, 0xc, 3, colour_word(G_GUI_COLOUR_YELLOW), BUF, 1);
+        place = work_text();
+        if !page {
+            txt(sm, 0x6e, z(t), 0x30c, z(t + 0x23), 2, 0, 0xc, 3, colour_word(G_GUI_COLOUR_YELLOW), BUF, 1);
+        }
         *top += 0x28;
         e = get_screen_param(0x20);
         part = g.addr();
+        if page && read_u8(e + match_record::HOME_TEAM) != 0xfd {
+            strip_item(*base - STRIP + 1, *base, e, false);
+            *base -= STRIP;
+        }
     }
 
     // the date, the score and the competition
@@ -1464,10 +1518,17 @@ pub(crate) unsafe extern "C" fn draw_match_overview_panel(top: *mut i32, base: *
         w = 0x7d;
     }
     let t = *top;
-    txt(sm, 0x6e, z(t), z(w + 0x6e), z(t + 0x14), 2, 0, 0xc, 1, colour_word(0xaebde8), BUF, 1);
+    let day = work_text();
+    if !page {
+        txt(sm, 0x6e, z(t), z(w + 0x6e), z(t + 0x14), 2, 0, 0xc, 1, colour_word(0xaebde8), BUF, 1);
+    }
     exe::comp_util_format_fixture_round_label(part, 3, BUF, 0x7d0);
     let mut aux = [0u8; 0x200];
     let pa = aux.as_mut_ptr() as usize;
+    if page {
+        let text = match_band(part, e, !p0.is_null() && p0.state() != live_match_state::FULL_TIME, &work_text(), &place, &day);
+        picture_item([0x6e, z(*top - 0x28), 0x30c, z(*top + 0x14)], text.as_ptr() as usize);
+    }
     if i8_(part + fixture::HOME_GOALS_HALF_TIME) >= 0 {
         text(pa, 0xa16714, i8_(part + fixture::HOME_GOALS_HALF_TIME), i8_(part + fixture::AWAY_GOALS_HALF_TIME));
         append_to_text_buffer(aux.as_ptr());
@@ -1493,8 +1554,12 @@ pub(crate) unsafe extern "C" fn draw_match_overview_panel(top: *mut i32, base: *
         let key = ((read_u32(read_usize(part + fixture::COMPETITION)) << 11 | (read_u16(part + fixture::ROUND_PREFIX) as u32 & 0x7ff)) << 11)
             | (read_u16(part + fixture::ROUND_NAME) as u32 & 0x7ff);
         let t = *top;
-        caixa(sm, z(0x30c - x), z(t), 0x30c, z(t + 0x14), 2, 0, 0xc, 1, colour_with_high_bits(key as usize, 0xaebde8), BUF, 0x7e5, key as usize);
-    } else {
+        if page {
+            caixa(sm, 0x6e, z(t - 0x28), 0x1bc, z(t + 0x14), 1, 0, 1, 1, 0, 0, 0x7e5, key as usize);
+        } else {
+            caixa(sm, z(0x30c - x), z(t), 0x30c, z(t + 0x14), 2, 0, 0xc, 1, colour_with_high_bits(key as usize, 0xaebde8), BUF, 0x7e5, key as usize);
+        }
+    } else if !page {
         let t = *top;
         txt(sm, z(0x30c - x), z(t), 0x30c, z(t + 0x14), 2, 0, 0xc, 1, colour_word(0xaebde8), BUF, 1);
     }
@@ -1504,7 +1569,7 @@ pub(crate) unsafe extern "C" fn draw_match_overview_panel(top: *mut i32, base: *
     let (ini, fim) = (*top, *base);
     let a = exe::font_get_height(4);
     let n = ((fim - ini - 0x10) / a) as u8;
-    let lst = list(current_human_display(), 0x6e, z(ini), 0x30c, z(fim), 4, colunas4.as_mut_ptr() as usize, n as usize, 0, 2, 0, MAX);
+    let lst = list(current_human_display(), 0x6e, z(ini), 0x30c, z(fim), if page { 6 } else { 4 }, colunas4.as_mut_ptr() as usize, n as usize, 0, 2, 0, MAX);
     let mut marks = [0u32; 50];
     let mut rows = [0i32; 2];
     let mut side_of_row = 0usize;
@@ -1546,7 +1611,7 @@ pub(crate) unsafe extern "C" fn draw_match_overview_panel(top: *mut i32, base: *
             1..=6 => {
                 // the own goal goes to the other side
                 let other = (kind == 2) != (side != 0);
-                col = if other { 2 } else { 0 };
+                col = if other { half + icon } else { icon };
                 side_of_row = other as usize;
                 exe::match_events_format_player_name(e, idx as i8 as i32, side as i8 as i32, name.as_mut_ptr(), 0xc8, 0, 0, 2);
                 let np = name.as_ptr();
@@ -1574,6 +1639,11 @@ pub(crate) unsafe extern "C" fn draw_match_overview_panel(top: *mut i32, base: *
                 show_error_at(0xa161d4, 0xc04);
                 continue;
             }
+        }
+        if page {
+            let (picture, letters) = event_look(kind);
+            colour = text_word(letters);
+            text_of_cell(sm, lst, col as usize - 1, z(rows[side_of_row]), PICTURE as usize, 0, 1, 4, 0, picture.as_ptr() as usize);
         }
         let pid = cell_of_name(queue, col, colour, side, f198, f19c, f1a0, rows[side_of_row]);
         let minute = |ev: usize| {
@@ -1608,7 +1678,9 @@ pub(crate) unsafe extern "C" fn draw_match_overview_panel(top: *mut i32, base: *
                 } else {
                     format(pj, 0xa165d0, BUF, mj);
                 }
-                if junto.iter().position(|&c| c == 0).unwrap_or(0) > 10 {
+                // (`MatchOverview`: a hat-trick stays on one row while it fits the minutes cell)
+                let full = if page { exe::font_text_width(1, pj as *const u8) > 0x70 } else { junto.iter().position(|&c| c == 0).unwrap_or(0) > 10 };
+                if full {
                     append_to_text_buffer(0xa165cc as *const u8);
                     let l = rows[side_of_row];
                     text_of_cell(sm, lst, col as usize + 1, z(l), 1, 0, 1, 4, colour_word(G_GUI_COLOUR_YELLOW), BUF);
@@ -1658,7 +1730,7 @@ pub(crate) unsafe extern "C" fn draw_match_overview_panel(top: *mut i32, base: *
             if kind != 7 && kind != 8 {
                 continue;
             }
-            col = if side != 0 { 2 } else { 0 };
+            col = if side != 0 { half + icon } else { icon };
             side_of_row = (side != 0) as usize;
             exe::match_events_format_player_name(e, idx as i8 as i32, side as i8 as i32, name.as_mut_ptr(), 0xc8, 0, 0, 2);
             if kind == 7 {
@@ -1669,6 +1741,11 @@ pub(crate) unsafe extern "C" fn draw_match_overview_panel(top: *mut i32, base: *
                 colour = exe::graphics_rgb_to_pixel(0, 0xc0, 0, 0);
             }
             let l = rows[side_of_row];
+            if page {
+                let (picture, letters) = event_look(if kind == 7 { 1 } else { 4 });
+                colour = text_word(letters);
+                text_of_cell(sm, lst, col as usize - 1, z(l), PICTURE as usize, 0, 1, 4, 0, picture.as_ptr() as usize);
+            }
             cell_of_name(queue, col, colour, side, f198, f19c, f1a0, l);
             rows[side_of_row] = l + 1;
         }
@@ -1678,7 +1755,33 @@ pub(crate) unsafe extern "C" fn draw_match_overview_panel(top: *mut i32, base: *
     let base23 = base0 - 0x23;
     list(current_human_display(), 0x6e, z(base23), 0x30c, z(base0), 1, 0, 1, 0, 2, 0, MAX);
     let l2 = list(current_human_display(), 0x78, z(base23), 0x302, z(base0), 3, colunas3.as_mut_ptr() as usize, 1, 0, 1, 0, MAX);
+    // (`MatchOverview`: each as a picture, a small grey label over a gold value)
+    let condition = |column: i32, label: &str, value: &[u8], sky: &[u8]| {
+        let mut said = [b"cond:", label.as_bytes(), b"|", value, b"|", sky].concat();
+        said.truncate(250);
+        said.push(0);
+        let left = 0x78 + column * (0x302 - 0x78) / 3;
+        picture_item([z(left), z(base23), z(left + (0x302 - 0x78) / 3 - 2), z(base0)], said.as_ptr() as usize);
+    };
     let referee = read_i16(part + fixture::REFEREE);
+    if page {
+        let mut official = [0u8; 0xc8];
+        if referee > -1 {
+            exe::database_format_official_name(read_usize(G_OFFICIAL_TABLE).wrapping_add(referee as usize * 0x2b), official.as_mut_ptr(), 0xc8, 1);
+        }
+        let name = official.split(|&c| c == 0).next().unwrap_or_default();
+        condition(0, "REFEREE", if name.is_empty() { b"-" } else { name }, b"");
+        let crowd = read_u32(e + match_record::ATTENDANCE);
+        let w = read_i16(e + match_record::PERIOD_END);
+        if crowd != 0 && (w >= 0x3de || w == 0 || w == 1) {
+            condition(1, "ATTENDANCE", thousands(crowd).as_bytes(), b"");
+        }
+        exe::weather_format_description(read_usize(G_WEATHER), pa, e + match_record::WEATHER);
+        let weather = aux.split(|&c| c == 0).next().unwrap_or_default();
+        let sky = sky_text(read_i8(e + match_record::WEATHER), read_i8(e + match_record::WEATHER + 1));
+        let sky = sky.to_bytes().strip_prefix(b"sky:").filter(|_| on(Opt::WeatherIcons)).unwrap_or_default();
+        condition(2, "WEATHER", weather, sky);
+    } else {
     if referee > -1 {
         exe::database_format_official_name(read_usize(G_OFFICIAL_TABLE).wrapping_add(referee as usize * 0x2b), aux.as_mut_ptr(), 0xc8, 1);
         text(BUF, 0xa16550, aux.as_ptr());
@@ -1696,7 +1799,13 @@ pub(crate) unsafe extern "C" fn draw_match_overview_panel(top: *mut i32, base: *
     }
     exe::weather_format_description(read_usize(G_WEATHER), pa, e + match_record::WEATHER);
     text(BUF, 0xa164f8, aux.as_ptr());
+    if on(Opt::WeatherIcons) {
+        let left = 0x302 - exe::font_text_width(2, BUF as *const u8) - 0x24;
+        let sky = sky_text(read_i8(e + match_record::WEATHER), read_i8(e + match_record::WEATHER + 1));
+        picture_item([z(left), z(base23 + 4), z(left + 0x1c), z(base0 - 4)], sky.as_ptr() as usize);
+    }
     text_of_cell(sm, l2, 2, 0, 1, 0, 0x40, 2, colour_word(G_GUI_COLOUR_YELLOW), BUF);
+    }
     if read_u8(e + match_record::HOME_TEAM) == 0xfd {
         let t = *top;
         let y = (*base - t - 0x46) / 2 + t;
@@ -1750,7 +1859,10 @@ pub(crate) unsafe extern "C" fn match_screens_draw_live_league_table(league: usi
     let mut quadro = [0u32; 0x1370 / 4];
     let s = quadro.as_mut_ptr() as usize;
     let gravar8 = |a: usize, v: u8| write_u8(a, v);
-    for (k, &v) in [4u8, 2, 0x10, 0, 4, 4, 4, 4, 4, 4, 4].iter().enumerate() {
+    // (`LeagueForm`: a goal difference column before the numbers)
+    let extra = on(Opt::LeagueForm) as usize;
+    let weights: &[u8] = if extra != 0 { &[4, 2, 0xe, 0, 4, 4, 4, 4, 4, 4, 4, 4] } else { &[4, 2, 0x10, 0, 4, 4, 4, 4, 4, 4, 4] };
+    for (k, &v) in weights.iter().enumerate() {
         gravar8(s + 0x1c + k, v);
     }
     let local = League(s + 0x90);
@@ -1875,10 +1987,13 @@ pub(crate) unsafe extern "C" fn match_screens_draw_live_league_table(league: usi
         let a = exe::font_get_height(3);
         n = ((alto - 0x10) / a) as u8;
     }
-    let lst = list(current_human_display(), 0x6e, z(y), 0x30c, z(alto + y), 0xb, s + 0x1c, n as usize, 0, 2, 0, MAX);
+    let lst = list(current_human_display(), 0x6e, z(y), 0x30c, z(alto + y), 0xb + extra, s + 0x1c, n as usize, 0, 2, 0, MAX);
     let cabecalho = |col: usize| {
-        text_of_cell(sm, lst, col, 0, 0x30, colour_word(G_GUI_COLOUR_GREY), 0xc, 1, colour_word(G_GUI_COLOUR_PALE_GREY), BUF);
+        text_of_cell(sm, lst, col + extra, 0, 0x30, colour_word(G_GUI_COLOUR_GREY), 0xc, 1, colour_word(G_GUI_COLOUR_PALE_GREY), BUF);
     };
+    if extra != 0 {
+        text_of_cell(sm, lst, 4, 0, 0x30, colour_word(G_GUI_COLOUR_GREY), 0xc, 1, colour_word(G_GUI_COLOUR_PALE_GREY), c"GD".as_ptr() as usize);
+    }
     text(BUF, 0x990b3c);
     cabecalho(4);
     text(BUF, 0x990b1c, EMPTY_TEXT);
@@ -1927,6 +2042,11 @@ pub(crate) unsafe extern "C" fn match_screens_draw_live_league_table(league: usi
         if let Some(a) = separador {
             // [esp+0x14] of the original: the colour in the low word, parameter 0xe in the high one
             write_u16(s + 0x14, read_u16(a));
+            // (`CompPages`: green under who goes up, red over who goes down, orange for the play-offs)
+            if on(Opt::CompPages) {
+                let zone = if a != G_GUI_COLOUR_YELLOW { [0xe8, 0x9a, 0x2c] } else if i * 2 < total { [0x46, 0xc8, 0x6e] } else { [0xe8, 0x4c, 0x4c] };
+                write_u16(s + 0x14, text_word(zone) as u16);
+            }
             let x2 = if total as i16 <= n as i16 { 0x30a } else { 0x2f4 };
             row(current_human_display(), 1, 0x70, 0, x2, 0, 0, queue, 0x6400, u(s + 0x14), 0, 0, 0, 0, 0, 0, 0, 0, lst);
             queue += 1;
@@ -1965,16 +2085,27 @@ pub(crate) unsafe extern "C" fn match_screens_draw_live_league_table(league: usi
         let colour = if exe::human_manager_is_human_club(club, 0, 1, 0, 0) != 0 { colour_word(G_GUI_COLOUR_YELLOW) } else { colour_word(G_GUI_COLOUR_PALE_GREY) };
         cell(sm, lst, 2, queue, 1, 0, 1, 3, colour, club.addr() + club::SHORT_NAME, 0x7d5, club.addr());
         let d = r + column.wrapping_mul(14);
+        if extra != 0 {
+            let gd = read_i16(d + 0x15) as i32 - read_i16(d + 0x17) as i32;
+            let sign = if !on(Opt::CompPages) || gd == 0 { colour_word(G_GUI_COLOUR_PALE_GREY) } else if gd > 0 { text_word([0x46, 0xc8, 0x6e]) as usize } else { text_word([0xe8, 0x4c, 0x4c]) as usize };
+            let gd = std::ffi::CString::new(if gd > 0 { format!("+{gd}") } else { gd.to_string() }).unwrap_or_default();
+            text_of_cell(sm, lst, 4, queue, 1, 0, 0xc, 2, sign as _, gd.as_ptr() as usize);
+        }
         for (o, col) in [(0x11usize, 4usize), (0x12, 5), (0x13, 6), (0x14, 7)] {
             format(BUF, FORMAT_D, b8(d + o) as i8 as i32);
-            text_of_cell(sm, lst, col, queue, 1, 0, 0xc, 2, colour_word(G_GUI_COLOUR_PALE_GREY), BUF);
+            text_of_cell(sm, lst, col + extra, queue, 1, 0, 0xc, 2, colour_word(G_GUI_COLOUR_PALE_GREY), BUF);
         }
         for (o, col) in [(0x15usize, 8usize), (0x17, 9)] {
             format(BUF, FORMAT_D, read_i16(d + o) as i32);
-            text_of_cell(sm, lst, col, queue, 1, 0, 0xc, 2, colour_word(G_GUI_COLOUR_PALE_GREY), BUF);
+            text_of_cell(sm, lst, col + extra, queue, 1, 0, 0xc, 2, colour_word(G_GUI_COLOUR_PALE_GREY), BUF);
         }
         format(BUF, FORMAT_D, read_i16(d + league_table_row::POINTS) as i32);
-        text_of_cell(sm, lst, 0xa, queue, 0x30, colour_word(0xae3192), 0xc, 1, colour_word(G_GUI_COLOUR_PALE_GREY), BUF);
+        // (the points yellow, as on the league table's own screen)
+        if extra != 0 || on(Opt::CompPages) {
+            text_of_cell(sm, lst, 0xa + extra, queue, 1, 0, 0xc, 2, colour_word(G_GUI_COLOUR_YELLOW), BUF);
+        } else {
+            text_of_cell(sm, lst, 0xa, queue, 0x30, colour_word(0xae3192), 0xc, 1, colour_word(G_GUI_COLOUR_PALE_GREY), BUF);
+        }
         queue += 1;
         i += 1;
     }
@@ -2331,7 +2462,9 @@ pub(crate) unsafe extern "C" fn match_screens_draw_team_selection() {
         text(BUF, 0xa16db4);
         append(BUF);
         exe::text_set_string(tu, m);
-        area(0x6e, 0x91, 0x30c, 0x217, 2, 0, 0x10, 4, colour_word(G_GUI_COLOUR_PALE_GREY), tu);
+        let place = match_card(game, equipe, c_string_len(mu));
+        let [x1, y1, x2, y2] = place.unwrap_or([0x6e, 0x91, 0x30c, 0x217]);
+        area(x1, y1, x2, y2, 2, 0, 0x10, if place.is_some() { 2 } else { 4 }, colour_word(G_GUI_COLOUR_PALE_GREY), tu);
         let id = list(current_human_display(), 0x64, 0x22b, 0x316, 0x24e, 2, columns.as_ptr() as usize, 1, 0, 1, 0, usize::MAX);
         let r = text(BUF, 0x98e8cc) as usize;
         cell(SCREEN_MANAGER, id, 0, 0, 0x30, colour_with_high_bits(r, G_GUI_COLOUR_GREY), 0xc, 3, colour_word(G_GUI_COLOUR_PALE_GREY), BUF, 2, 0);
@@ -2532,14 +2665,17 @@ pub(crate) unsafe extern "thiscall" fn write_match_record(stats: usize, game: us
     core::ptr::write_bytes(desc as *mut u8, 0, 13);
     let h = (exe::human_manager_is_human_club(game.home_club(), 1, 1, 0, 0) != 0 || exe::human_manager_is_human_club(game.away_club(), 1, 1, 0, 0) != 0) as u32;
     exe::match_events_save_event_log(events, desc, h);
-    let f = exe::crt_fopen(exe::utils_build_file_path(0x987da0, 0xa17b88), 0x9c7848);
-    if f == 0 {
+    let path = c_string_bytes(exe::utils_build_file_path(0x987da0, 0xa17b88));
+    // the handle stays open: every close of this changed file has it scanned again
+    let kept = crate::history_files::open(&path);
+    let f = if kept { 0 } else { exe::crt_fopen(exe::utils_build_file_path(0x987da0, 0xa17b88), 0x9c7848) };
+    if !kept && f == 0 {
         show_error_at(0xa17ba0, 0x172);
         return 0;
     }
     let slot = *j(8);
     if slot != -1 {
-        if exe::crt_fseek(f, slot.wrapping_mul(MATCH_STATS_RECORD_SIZE as i32), 0) != 0 {
+        if !kept && exe::crt_fseek(f, slot.wrapping_mul(MATCH_STATS_RECORD_SIZE as i32), 0) != 0 {
             show_error_at(0xa17ba0, 0x17f);
             exe::crt_fclose(f);
             return 0;
@@ -2547,7 +2683,7 @@ pub(crate) unsafe extern "thiscall" fn write_match_record(stats: usize, game: us
     } else {
         let b = exe::match_stats_get_record_bucket(stats, game, r) as i8 as isize;
         let cursor = (stats + 8 + 4 * b as usize) as *mut i32;
-        if exe::crt_fseek(f, (*cursor).wrapping_mul(MATCH_STATS_RECORD_SIZE as i32), 0) != 0 {
+        if !kept && exe::crt_fseek(f, (*cursor).wrapping_mul(MATCH_STATS_RECORD_SIZE as i32), 0) != 0 {
             show_error_at(0xa17ba0, 0x18d);
             exe::crt_fclose(f);
             return 0;
@@ -2560,12 +2696,19 @@ pub(crate) unsafe extern "thiscall" fn write_match_record(stats: usize, game: us
             *cursor = c - total / 4;
         }
     }
-    if exe::crt_fwrite(r, MATCH_STATS_RECORD_SIZE, 1, f) != 1 {
-        show_error_at(0xa17ba0, 0x1a3);
+    let written = if kept {
+        let data = core::slice::from_raw_parts(r.addr() as *const u8, MATCH_STATS_RECORD_SIZE as usize);
+        *j(8) >= 0 && crate::history_files::write_at(&path, data, *j(8) as u64 * MATCH_STATS_RECORD_SIZE as u64)
+    } else {
+        exe::crt_fwrite(r, MATCH_STATS_RECORD_SIZE, 1, f) == 1
+    };
+    if !kept {
         exe::crt_fclose(f);
+    }
+    if !written {
+        show_error_at(0xa17ba0, 0x1a3);
         return 0;
     }
-    exe::crt_fclose(f);
     let e = (read_usize(stats) as isize + *j(8) as isize * 12) as usize;
     write_i32(e, *j(fixture::HOME_CLUB_ID));
     write_i32(e + match_stats_entry::AWAY_CLUB_ID, *j(fixture::AWAY_CLUB_ID));
@@ -2711,7 +2854,7 @@ pub(crate) unsafe extern "C" fn fill_team_stats_rows(mode: u32, area: usize) {
                     cor = colour_word_u32(G_GUI_COLOUR_PALE_GREY);
                     coluna = 1;
                     fonte = 0xc;
-                    fundo = if i < 0xb { colour_word_u32(G_GUI_COLOUR_DARK_BLUE) } else { exe::graphics_rgb_to_pixel(0, 0, 0x40, 0) };
+                    fundo = if i < 0xb { colour_word_u32(G_GUI_COLOUR_DARK_BLUE) } else { look_bench() };
                     let n = bi(match_record::ROW_SHIRT_NUMBER);
                     marcas = 0x30;
                     estilo = 1;
@@ -2770,7 +2913,7 @@ pub(crate) unsafe extern "C" fn fill_team_stats_rows(mode: u32, area: usize) {
                         }
                     }
                     if read_u32(reg + match_record::ROW_PLAYER_ID) == read_u32(data + match_record::MAN_OF_THE_MATCH_ID) {
-                        cor = if read_u8(G_PLAYER_SETUP_COLOURBLIND_FLAG) != 0 { colour_word_u32(G_GUI_COLOUR_YELLOW) } else { colour_word_u32(0xaebde8) };
+                        cor = if on(Opt::MatchOverview) { text_word(GOLD) } else if read_u8(G_PLAYER_SETUP_COLOURBLIND_FLAG) != 0 { colour_word_u32(G_GUI_COLOUR_YELLOW) } else { colour_word_u32(0xaebde8) };
                     } else if bi(match_record::ROW_INJURY_MINUTE) > -1 || bi(match_record::ROW_MINUTE_LEFT_PITCH) > -1 || bi(match_record::ROW_MINUTE_OFF) > -1 {
                         cor = colour_word_u32(G_GUI_COLOUR_GREY);
                     } else if i <= 0xa || bi(match_record::ROW_MINUTE_ON) != -1 {
@@ -2888,6 +3031,10 @@ pub(crate) unsafe extern "C" fn refresh_latest_scores_rows() {
         exe::screenmanager_set_widget_text(sm, it + 1, 0xad9c64);
         exe::screenmanager_set_widget_text(sm, it + 2, 0xad9c64);
         exe::screenmanager_set_widget_text(sm, it + 3, 0xad9c64);
+        // (an event's picture of the last page)
+        if on(Opt::MatchOverview) {
+            exe::screenmanager_set_widget_style(sm, it + 4, 1);
+        }
         exe::screenmanager_set_widget_font(sm, it + 4, (3) as usize);
         exe::screenmanager_set_widget_text(sm, it + 4, 0xad9c64);
         exe::screenmanager_set_widget_id(sm, it + 4, 0);
@@ -2981,6 +3128,7 @@ pub(crate) unsafe extern "C" fn refresh_latest_scores_rows() {
                             exe::screenmanager_set_widget_text(sm, it + desvio, BUF);
                             exe::screenmanager_set_widget_id(sm, it + desvio, if b(m4.addr() + fixture::HOME_SIDE_MARK + desvio as usize / 4) != 0 { 0x7d5 } else { 0x7d6 });
                             exe::screenmanager_set_widget_data(sm, it + desvio, team);
+                            super::crests::shield_later(sm, it + desvio, team.addr());
                             if desvio == 0 {
                                 match g1 {
                                     0xfe => text(BUF, 0x99c9e4, 0xad9c64),
@@ -3173,6 +3321,14 @@ pub(crate) unsafe extern "C" fn refresh_latest_scores_rows() {
                             let it = item(r24, coluna44 * 2);
                             exe::screenmanager_set_widget_text_colour(sm, it, cor4c);
                             exe::screenmanager_set_widget_text(sm, it, BUF);
+                            // (`MatchOverview`: a picture, the name in the event's colour, gold minutes)
+                            if on(Opt::MatchOverview) {
+                                let mut said = [b"lev:", &[b'0' + kind][..], b":", core::slice::from_raw_parts(BUF as *const u8, c_string_len(BUF))].concat();
+                                said.truncate(250);
+                                said.push(0);
+                                exe::screenmanager_set_widget_text(sm, it, said.as_ptr() as usize);
+                                exe::screenmanager_set_widget_style(sm, it, PICTURE | 1);
+                            }
                             if id >= 0 && id < read_i32(G_STAFF_COUNT) {
                                 let person = read_usize(G_STAFF_TABLE).wrapping_add(id as usize * staff::SIZE);
                                 if exe::database_staff_matches_names(person, n98, na0, na4, reg + match_record::ROW_DATE_OF_BIRTH) != 0 {
@@ -3522,7 +3678,10 @@ pub(crate) unsafe extern "C" fn draw_match_report_panel(top: *mut i32, base: *mu
     covered!("screens match report panel");
 
     let lances = |r: usize| read_i16(r + 6);
-    let mut columns: [u8; 2] = [1, 5];
+    // (`MatchOverview`: a column of event pictures between the minute and the text)
+    let page = on(Opt::MatchOverview);
+    let mut columns: [u8; 3] = if page { [4, 1, 19] } else { [1, 5, 0] };
+    let words = if page { 2 } else { 1 };
     let mut last_minute: u8 = 0xff;
     let mut rows: i32 = 0;
     let mut table: usize = 0;
@@ -3553,7 +3712,7 @@ pub(crate) unsafe extern "C" fn draw_match_report_panel(top: *mut i32, base: *mu
                     let (b, a) = (*base, *top);
                     let n = ((b - a) / exe::font_get_height(2)) as u8;
                     // simplification: the top 3 bytes of the rows are stack garbage in the original; here 0
-                    table = list(current_human_display(), 0x6e, a as usize, 0x30c, b as usize, 2, columns.as_mut_ptr() as usize, n as usize, 0, 1, 0, usize::MAX);
+                    table = list(current_human_display(), 0x6e, a as usize, 0x30c, b as usize, words + 1, columns.as_mut_ptr() as usize, n as usize, 0, 1, 0, usize::MAX);
                 }
                 let k = read_i16(entry) as i32;
                 let word = |a: usize| (colour & 0xffff_0000) | colour_word(a);
@@ -3569,7 +3728,13 @@ pub(crate) unsafe extern "C" fn draw_match_report_panel(top: *mut i32, base: *mu
                     first = rows;
                 }
                 format(BUF, 0x98ed14, t);
-                text_of_cell(sm, table, 1, rows as usize, 2, 0, 1, 2, colour, BUF);
+                text_of_cell(sm, table, words, rows as usize, 2, 0, 1, 2, colour, BUF);
+                if page {
+                    match report_icon(k).filter(|_| first == rows) {
+                        Some(picture) => text_of_cell(sm, table, 1, rows as usize, PICTURE as usize, 0, 1, 4, 0, picture.as_ptr() as usize),
+                        None => text_of_cell(sm, table, 1, rows as usize, 2, 0, 1, 2, colour, EMPTY_TEXT),
+                    };
+                }
                 rows += 1;
             }
             if first != -1 {
@@ -3601,9 +3766,26 @@ pub(crate) unsafe extern "C" fn draw_match_report_panel(top: *mut i32, base: *mu
     }
     while rows < 0x14 {
         let r = text_of_cell(sm, table, 0, rows as usize, 2, 0, 0xc, 3, colour_word(G_GUI_COLOUR_PALE_GREY), 0xad9c64);
-        text_of_cell(sm, table, 1, rows as usize, 2, 0, 1, 2, colour_with_high_bits(r, G_GUI_COLOUR_PALE_GREY), 0xad9c64);
+        text_of_cell(sm, table, words, rows as usize, 2, 0, 1, 2, colour_with_high_bits(r, G_GUI_COLOUR_PALE_GREY), 0xad9c64);
+        if page {
+            text_of_cell(sm, table, 1, rows as usize, 2, 0, 1, 2, colour_with_high_bits(r, G_GUI_COLOUR_PALE_GREY), 0xad9c64);
+        }
         rows += 1;
     }
+}
+
+/// The picture of a match report line by its event's text number (events_eng.cfg).
+fn report_icon(code: i32) -> Option<&'static core::ffi::CStr> {
+    Some(match code {
+        0x1fcc | 0x1fcf | 0x1fd0..=0x1fd2 | 0x2013..=0x201b | 0x2114 => c"event:goal",
+        0x1fcd => c"event:own",
+        0x1fce | 0x2122..=0x2126 => c"event:missed",
+        0x1ff9 => c"event:yellow",
+        0x1ff5..=0x1ff8 => c"event:off",
+        0x1f56..=0x1f58 => c"event:injured",
+        0x1f5b | 0x1f5c | 0x20d7 => c"event:sub",
+        _ => return None,
+    })
 }
 
 /// Builds the day fixtures screen of the group in param 1 (`+4` to `+8` the day's matches in `G_MATCH_DAY`
@@ -3699,12 +3881,12 @@ pub(crate) unsafe extern "C" fn build_day_fixtures_screen() {
                     2 => {
                         text(BUF, 0xa16210, 0xad9c64);
                     }
-                    3..=7 => {
+                    3..=7 | 8 if kind < 8 => {
                         let mut name = [0u8; 0x64];
-                        exe::get_continent_adjective(*((0xb63d64 + kind as isize * 72) as *const usize), name.as_mut_ptr(), 0x64, 6);
+                        exe::get_continent_adjective(read_usize(0xb63d60usize.wrapping_add(((kind as isize) * 72) as usize) + 4), name.as_mut_ptr(), 0x64, 6);
                         copy_to_work_text(name.as_ptr() as usize);
                     }
-                    _ => copy_to_work_text(*((0xb63d60 + kind as isize * 72) as *const usize) + 4),
+                    _ => copy_to_work_text(read_usize(0xb63d60usize.wrapping_add(((kind as isize) * 72) as usize)) + 4),
                 }
                 if *((e + day_group::HAS_MARKED) as *const u32) != 0 {
                     let r = row(current_human_display(), 2, 0, 0, 0, 0, 0, 0, 0x10, colour_with_high_bits(raiz, 0xae31aa), colour_word(G_GUI_COLOUR_BLACK), 1, 1, colour_word(G_GUI_COLOUR_PALE_GREY), BUF, 0, 0, 0, raiz);
@@ -4138,7 +4320,33 @@ pub(crate) unsafe extern "C" fn refresh_player_ratings_rows() {
                     G_GUI_COLOUR_PALE_GREY
                 };
                 if difere(&[0x33, 0x34, 0x30, 0x32]) || current != copy.man_of_the_match_id() {
-                    exe::screenmanager_set_widget_text_colour(sm, i + 2, colour_word(colour) as u32);
+                    let gold = on(Opt::MatchOverview) && r.player_id() == current;
+                    exe::screenmanager_set_widget_text_colour(sm, i + 2, if gold { text_word(GOLD) } else { colour_word(colour) as u32 });
+                    // and his half of the row lit (name, minute, rating, goals: a fill with a little gold)
+                    if on(Opt::MatchOverview) {
+                        for cell in i + 2..=i + 5 {
+                            exe::screenmanager_set_widget_style(sm, cell, if gold { 0x11 } else { 1 });
+                            exe::screenmanager_set_widget_colour(sm, cell, text_word([0x4d, 0x45, 0x2e]));
+                        }
+                    }
+                }
+                // small cards, and a star left of the man of the match; both cells are the same square, so the first card
+                // moves over when there is something beside it
+                if on(Opt::MatchOverview) && (difere(&[0x2c, 0x2d]) || current != copy.man_of_the_match_id()) {
+                    let two_cards = er(match_record_row::YELLOW_CARDS) != 0 && er(match_record_row::RED_CARD) != 0;
+                    let star = r.player_id() == current && !two_cards;
+                    let beside = if two_cards { Some(c"event:off") } else if star { Some(c"cmp:star:") } else { None };
+                    let card = match (er(match_record_row::YELLOW_CARDS) != 0, er(match_record_row::RED_CARD) != 0, beside.is_some()) {
+                        (false, false, _) => None,
+                        (true, _, false) => Some(c"event:yellow"),
+                        (true, _, true) => Some(c"event:yellow<"),
+                        (_, _, false) => Some(c"event:off"),
+                        (_, _, true) => Some(c"event:off<"),
+                    };
+                    for (cell, picture) in [(i, card), (i + 1, beside)] {
+                        exe::screenmanager_set_widget_text(sm, cell, picture.map_or(EMPTY_TEXT, |p| p.as_ptr() as usize));
+                        exe::screenmanager_set_widget_style(sm, cell, if picture.is_some() { PICTURE } else { 1 });
+                    }
                 }
             }
             item = item.wrapping_add(7);
@@ -4295,7 +4503,7 @@ pub(crate) unsafe extern "C" fn draw_player_ratings_panel(top: *mut i32, base: *
             format(BUF, 0x98806c, if camisa > 0 { camisa as i32 } else { j as i32 + 1 });
             let starters = (read_u8(partida + fixture::SQUAD_RULES) & 0xf) as usize + 0xb;
             // the first 11: the original pushes eax = the match with the color in ax
-            let bottom = if j < 0xb { (partida & 0xffff_0000) | colour_word(G_GUI_COLOUR_DARK_BLUE) } else { exe::graphics_rgb_to_pixel(0, 0, 0x40, 0) as usize  };
+            let bottom = if j < 0xb { (partida & 0xffff_0000) | colour_word(G_GUI_COLOUR_DARK_BLUE) } else { look_bench() as usize };
             let r = if j < starters {
                 text_of_cell(sm, table, col, j, 0x30, bottom, 0xc, 1, colour_word(G_GUI_COLOUR_PALE_GREY), BUF)
             } else {
@@ -5463,11 +5671,11 @@ pub(crate) unsafe extern "C" fn draw_latest_scores_panel(top: *mut i32, base: *m
                     1 => {
                         text(BUF, 0xa16248, 0xad9c64);
                     }
-                    3..=7 => {
+                    2..=8 if (3..=7).contains(&kind) => {
                         text(BUF, 0xa16a90, 0xad9c64);
                     }
                     _ => {
-                        let nation = *((0xb63d60 + kind as isize * 72) as *const usize);
+                        let nation = read_usize(0xb63d60usize.wrapping_add(((kind as isize) * 72) as usize));
                         if nation != 0 {
                             copy_to_work_text(nation + 4);
                         } else {
@@ -5640,6 +5848,10 @@ pub(crate) unsafe fn club_screen_options() -> u32 {
     read_u32(read_usize(G_CONFIG) + 4)
 }
 
+/// The click commands of the buttons on the club's General Info; the value is the club.
+pub(crate) const STADIUM_BUTTON: u16 = 0x5fd;
+pub(crate) const KITS_BUTTON: u16 = 0x5fe;
+
 /// `ScreenManager::get_widget_action_data` of the club screen's widget (the value attached to it, 0 for −1).
 pub(crate) unsafe fn club_screen_data(widget: u32) -> u32 {
     exe::screenmanager_get_widget_action_data(G_SCREEN_MANAGER, widget) as u32
@@ -5692,6 +5904,10 @@ pub(crate) unsafe fn club_screen_common_actions(w: i16, club: usize, reserves: u
             Some(-4)
         }
         0x22 => Some(club_screen_printout_action(w, club, reserves, colours)),
+        a if a as i32 == DASHBOARD_ACTION && on(Opt::Dashboard) => {
+            dashboard_open(club);
+            Some(-4)
+        }
         2 if club_tabs_value(w) != get_screen_param(4) => {
             covered!("tel03_5 tab change");
             set_screen_param(4, club_tabs_value(w)); // tel03_5 the tab change
@@ -5731,6 +5947,12 @@ pub(crate) unsafe fn club_screen_squad_tab_input(widget: u32) -> Option<i32> {
     let sort_b = get_screen_param(0x1a) as u8;
     if w != -1 {
         set_screen_param(0xa, exe::screenmanager_get_area_scroll_row(G_SCREEN_MANAGER, get_screen_param(0xb)));
+    }
+    if (on(Opt::Assistant) || on(Opt::SavedLineups) || on(Opt::ScoutReport)) && w != -1 {
+        if club_history_action(widget) as u32 == ASSISTANT_ACTION {
+            return Some(assistant_click(club_screen_data(widget), club, reserves as u32, get_screen_param(3)));
+        }
+        assistant_note_read();
     }
     if let Some(r) = club_screen_squad_view_flags(widget, view, columns) {
         return Some(r);
@@ -5803,6 +6025,19 @@ pub(crate) unsafe fn club_screen_transfers_tab_input(widget: u32) -> Option<i32>
 /// bit not yet set among 1..0x10 (param 0x1b keeps its other bits, −11, nothing written for a value that is not one of
 /// them). None: on to the club actions and the menu bar.
 pub(crate) unsafe fn club_screen_info_tab_input(widget: u32) -> Option<i32> {
+    let item = widget as i16;
+    if item != -1 && matches!(tel26_item_id(item), STADIUM_BUTTON | KITS_BUTTON) {
+        let club = tel26_item_value(item) as usize;
+        if tel26_item_id(item) == KITS_BUTTON { kits_open(club) } else { stadium_open(club) }
+        return Some(-4);
+    }
+    if on(Opt::PlReport) && item != -1 {
+        let id = tel26_item_id(item);
+        if id == super::pl_report::PL_REPORT || id == super::pl_report::PL_PLANNER {
+            super::pl_report::open(tel26_item_value(item) as usize, id == super::pl_report::PL_PLANNER);
+            return Some(-4);
+        }
+    }
     let club = get_screen_param(0);
     let view = get_screen_param(0x1b) as u32;
     if (view & 1 != 0 || exe::human_manager_current_controls_club(club, 0, 1) == 0) && widget as i16 != -1 {

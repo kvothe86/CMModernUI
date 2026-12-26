@@ -15,6 +15,10 @@ pub const IMAGE_END: usize = 0xde7000;
 pub const IMPORT_DIRECTORY: usize = 0x9855b8;
 /// The `.text` bytes the engine reads as data (4 from each address, the original's), with the first reader.
 pub static TEXT_READS: &[(usize, [u8; 4])] = &[
+    (0x8aeed4, [0x58, 0x02, 0x00, 0x00]), // rust/src/motor/tcpip.rs ADAPTER_SCAN_*
+    (0x8aeed9, [0x20, 0x03, 0x00, 0x00]), // rust/src/motor/tcpip.rs ADAPTER_SCAN_*
+    (0x8aeefc, [0x58, 0x02, 0x00, 0x00]), // rust/src/motor/tcpip.rs ADAPTER_SCAN_*
+    (0x8aef01, [0x20, 0x03, 0x00, 0x00]), // rust/src/motor/tcpip.rs ADAPTER_SCAN_*
     (0x402b7e, [0x1f, 0x03, 0x00, 0x00]), // rust/src/motor/area.rs:172
     (0x402b85, [0x1f, 0x03, 0x00, 0x00]), // rust/src/motor/area.rs:172
     (0x402b8e, [0x57, 0x02, 0x00, 0x00]), // rust/src/motor/area.rs:173
@@ -222,6 +226,10 @@ pub static TEXT_READS: &[(usize, [u8; 4])] = &[
 pub const IMPORT_THUNKS: &[(usize, usize)] = &[(0x944c10, 0x96720c), (0x944c16, 0x967260), (0x944c1c, 0x96700c), (0x944c22, 0x967014), (0x944c28, 0x967214), (0x944c2e, 0x967218), (0x944c34, 0x96721c), (0x944c3a, 0x967220), (0x944c40, 0x967224), (0x944c46, 0x967228), (0x944c4c, 0x96722c), (0x944c52, 0x967230), (0x944c58, 0x967234), (0x944c5e, 0x967238), (0x944c64, 0x967258), (0x944c6a, 0x96723c), (0x944c70, 0x967240), (0x944c76, 0x967244), (0x944c7c, 0x967248), (0x944c82, 0x96724c), (0x944c88, 0x967250), (0x944c8e, 0x967254)];
 /// The 1080 mode (cm0102-1080.exe, MD5 3397006dbc36eef317477365c8928fec): the `.text` bytes the engine reads, from that exe.
 pub static TEXT_READS_1080: &[(usize, &[u8])] = &[
+    (0x8aeed4, b"\x38\x04\x00\x00"),
+    (0x8aeed9, b"\x80\x07\x00\x00"),
+    (0x8aeefc, b"\x38\x04\x00\x00"),
+    (0x8aef01, b"\x80\x07\x00\x00"),
     (0x402b7e, b"\x7f\x07\x00\x00"),
     (0x402b85, b"\x7f\x07\x00\x00"),
     (0x402b8e, b"7\x04\x00\x00"),

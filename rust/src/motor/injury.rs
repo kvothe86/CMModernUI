@@ -2159,7 +2159,9 @@ pub(crate) unsafe fn injury_youth_list_nation(club: Club) -> usize {
     if nation.is_null() || nation.continent() == 0 {
         return 0;
     }
-    if nation.league_selected() != 0 {
+    if on(Opt::RegensAnyClub) {
+        // every club side counts, whatever its division
+    } else if nation.league_selected() != 0 {
         covered!("cpp_9 key nation");
         if !(club.reputation() <= 2 && club.division().addr() != 0) { // nation with +0x11c
             return 0;

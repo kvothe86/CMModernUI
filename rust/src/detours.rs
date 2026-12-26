@@ -118,6 +118,11 @@ unsafe fn isolate_with(target: usize, poison: bool) -> usize {
     let top = *TOP.get_or_init(|| {
         // Fixed address, just below the allocator's regions: stack addresses must not vary.
         let p = win::VirtualAlloc(STACK_BASE as *mut c_void, STACK, win::MEM_COMMIT | win::MEM_RESERVE, win::PAGE_READWRITE) as usize;
+        if p != 0 {
+            // A DLL may throw and catch inside a call made from here; Windows ends a process whose handler lies above
+            // the thread's stack base (fs:[4]), so the base goes up to the end of this stack.
+            core::arch::asm!("cmp fs:[4], {0}", "jae 2f", "mov fs:[4], {0}", "2:", in(reg) p + STACK);
+        }
         if p == 0 { 0 } else { (p + STACK - 16) as u32 }
     });
     let code = executable(320);
@@ -697,10 +702,8 @@ unsafe fn install_engine() {
         return;
     }
     // CM_AUTOTESTE=1 switches on comparison mode; the self-tests themselves run later (see `autotestes`).
-    // A crash in the self-test is logged in ddraw.log (address and registers).
-    if win::ambiente("CM_AUTOTESTE") {
-        win::AddVectoredExceptionHandler(1, crate::simulation::record_exception);
-    }
+    // A crash is logged in ddraw.log (address and registers).
+    win::AddVectoredExceptionHandler(1, crate::simulation::record_exception);
     let compare = win::ambiente("CM_COMPARAR") || win::ambiente("CM_AUTOTESTE");
     crate::vc6crt::install();
     rng::install(if compare { rng::Mode::Compare } else { rng::Mode::Rust });

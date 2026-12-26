@@ -352,6 +352,8 @@ pub(crate) unsafe fn screen_complete(d: usize) -> bool {
 pub(crate) unsafe fn command_new_screen(d: usize, session: usize, player: u32, r: &mut PacketReader, fr: &mut CommandFrame) -> u16 {
     covered!("tel37_5 new screen");
     display_method1(0x55f7c0, d, 1);
+    // (as the host does for its own new screen, monitor_build_screen: a button still held clicked what came under it)
+    write_u32(G_MOUSE_LEFT_BUTTON_DOWN, 0);
     write_u16(SCREEN_CHANNEL, player as u16);
     let mut f = new_screen_fields(d);
     read_new_screen(r, fr, &mut f);
@@ -536,6 +538,7 @@ pub(crate) unsafe fn command_change_item(d: usize, r: &mut PacketReader, fr: &mu
             write_u16(item + field, fr.u16(s::COLOUR));
             convert_item_colours(d, item, which);
         }
+        5 if fr.u32(s::FIELD_3C) >> 16 != 0 => write_i32(item + display_item::MAX_LENGTH, (fr.u32(s::FIELD_3C) >> 16) as i16 as i32), // (`shield_later`)
         5 => write_u32(item + display_item::TEXT_FLAGS, fr.u32(s::FIELD_3C)),
         6 => write_u16(item + display_item::FONT, fr.sx8(s::FONT) as u16),
         8 => display_set_text(item, fr.addr(s::TEXT) as *const u8, 0),
@@ -644,7 +647,7 @@ pub(crate) unsafe fn packet_check(d: usize, buf: usize, command: i8) -> PacketCh
         8 if cap < 4 || read_u8(data + 3) == 8 => PacketCheck::Plan,
         1 | 2 | 6 | 8 | 16 | 19 | 20 if !packet_reads_fit(d, buf, command) => PacketCheck::OriginalOnly,
         1 | 2 if read_u32(d + display_list::RESEND_PENDING) != 0 => PacketCheck::OriginalOnly,
-        1 => {
+        2 => {
             let count = read_i16(d + display_life::WORD_53B).max(0);
             let images = (0..count).any(|a| {
                 let area = display_area_at(d, a);
@@ -662,7 +665,7 @@ pub(crate) unsafe fn packet_check(d: usize, buf: usize, command: i8) -> PacketCh
             reg.push((G_ACTIVE_AREA_SCROLLBAR, 4));
             PacketCheck::SideBySide(reg)
         }
-        2 => {
+        1 => {
             let pool = read_usize(DISPLAY_SNAPSHOT_POOL);
             if pool == 0 {
                 return PacketCheck::OriginalOnly;
@@ -1235,12 +1238,12 @@ pub(crate) unsafe fn packet_reads_fit(d: usize, buf: usize, command: i8) -> bool
     let mut r = PacketReader::new(header.as_mut_ptr() as usize, true);
     let mut fr = CommandFrame::new();
     match command {
-        1 => {
+        2 => {
             for _ in 0..read_i16(d + display_life::WORD_53B).max(0) {
                 read_area(&mut r, &mut fr);
             }
         }
-        2 => {
+        1 => {
             for _ in 0..read_i16(d + display_life::WORD_539).max(0) {
                 r.dword_to(fr.addr(s::LENGTH), GET_ULONG);
                 let mask = fr.u32(s::LENGTH);
@@ -1938,6 +1941,7 @@ pub(crate) unsafe fn client_menubar_dialog(sm: usize, hook: usize, click: u32) {
 /// "Contacting\nServer..." in a box drawn straight on the screen: the rectangle (10, 550)-(80, 590) in the 0xaebdea
 /// colour, the translated text in it in the 0xaebdec colour, and the rectangle flipped.
 pub(crate) unsafe fn client_show_contacting() {
+    hover::hover_off();
     // simplification: the original pushes the two colour words with high halves it does not set; both read the word
     exe::graphics_draw_rect(10, 0x226, 0x50, 0x24e, 0x10, read_u16(JOB_COLOUR_BDEA) as u32);
     let format: Tel28FormatFn = core::mem::transmute(FN_LANGLIB_SPRINTF);

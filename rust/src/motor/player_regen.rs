@@ -138,7 +138,18 @@ pub(crate) unsafe extern "thiscall" fn regenerate_as_youth_player(this: usize, p
     let nations = read_usize(G_NATION_TABLE);
     let nation = nations.wrapping_add((nacao_id as isize * 0x122) as usize);
     p.set_nation(Nation(nation));
-    if read_i32(nation + nation::NUMBER_STAFF) < 100 && friendly_random(4) == 0 {
+    if on(Opt::GoodRegensGoodNation) {
+        if p.player().potential_ability() >= 120 {
+            for _ in 0..10000 { // some strong nation is always found long before this
+                let k = friendly_random(read_i32(G_NATION_COUNT));
+                let other = Nation(read_usize(G_NATION_TABLE).wrapping_add((k as isize * 0x122) as usize));
+                if other.continent() != 0 && read_i16(other.addr() + nation::REPUTATION) >= 0x1600 {
+                    p.set_nation(other);
+                    break;
+                }
+            }
+        }
+    } else if read_i32(nation + nation::NUMBER_STAFF) < 100 && friendly_random(4) == 0 {
         let k = friendly_random(read_i32(G_NATION_COUNT));
         let other = Nation(read_usize(G_NATION_TABLE).wrapping_add((k as isize * 0x122) as usize));
         if other.continent() != 0 && other.number_staff() < 100 {
@@ -160,7 +171,7 @@ pub(crate) unsafe extern "thiscall" fn regenerate_as_youth_player(this: usize, p
     p.set_first_name(v);
     let v = exe::database_pick_second_name_for_nation(p.nation());
     p.set_second_name(v);
-    let v = exe::database_get_empty_common_name(p.nation());
+    let v = regen_common_name(p.nation());
     p.set_common_name(v);
     call_thiscall_1(0x5fff30, read_usize(G_HUMAN_MANAGER), p);
     p.set_date_joined_club_year(read_i16(G_CURRENT_DATE_YEAR) as u16);
@@ -189,11 +200,11 @@ pub(crate) unsafe extern "thiscall" fn regenerate_as_youth_player(this: usize, p
     let f = p.player();
     let nation = p.nation();
     let age: i8;
-    if !nation.is_null() && *((nation.addr() + nation::LEAGUE_SELECTED) as *const u8) == 0 && nation.number_staff() < 0x15e {
+    if !nation.is_null() && *((nation.addr() + nation::LEAGUE_SELECTED) as *const u8) == 0 && nation.number_staff() < 0x15e && !on(Opt::RegensAnyClub) {
         // the small nation: age by its reputation and ability by PA
         let r1 = friendly_random(nation.number_staff());
         let r2 = friendly_random(1000);
-        age = if r1 < r2 {
+        age = if on(Opt::RegenAges) { crate::tweaks::idades::sortear_idade_fora(p.addr()) as i8 } else if r1 < r2 {
             (friendly_random(5) as i8).wrapping_add(0x17)
         } else {
             (friendly_random(7) as i8).wrapping_add(0x11)
@@ -312,7 +323,9 @@ pub(crate) unsafe extern "thiscall" fn regenerate_as_youth_player(this: usize, p
         f.set_current_reputation((r as i16).wrapping_add(f.home_reputation()));
         let s = friendly_random(0x2710);
         covered!("cqg_7 big nation");
-        if s == 0 {
+        if on(Opt::RegenAges) {
+            age = crate::tweaks::idades::sortear_idade(p.addr()) as i8;
+        } else if s == 0 {
             age = (friendly_random(4) as i8).wrapping_add(0xf);
             if age == 0xf {
                 cap_current_ability(f, 0x50, 0xfa);
@@ -529,9 +542,13 @@ pub(crate) unsafe extern "thiscall" fn regenerate_as_youth_player(this: usize, p
     }
     // the club
     let nation = p.nation();
-    if age < 0x13 && !nation.is_null() && *((nation.addr() + nation::LEAGUE_SELECTED) as *const u8) != 0 && friendly_random(4) != 0 {
+    let every = on(Opt::NoUnattachedRegens);
+    let oldest = if on(Opt::RegenAges) { crate::tweaks::REGRAS.idade_max_disputa as i8 + 1 } else { 0x13 };
+    // no club now: a grey player made permanent, or the yearly intake gives him one later
+    let no_club = crate::tweaks::efetivar::EFETIVANDO || (crate::tweaks::fornada::SEGURAR && !nation.is_null() && crate::tweaks::fornada::na_garantia(nation.addr()));
+    if (every || age < oldest) && !nation.is_null() && *((nation.addr() + nation::LEAGUE_SELECTED) as *const u8) != 0 && (every || friendly_random(4) != 0) {
         let contratar: unsafe extern "stdcall" fn(usize, usize) -> u8 = core::mem::transmute(FN_PLAYER_REGEN_SIGN_FOR_CLUB);
-        let c = exe::player_regen_pick_best_club_for_player(this, p);
+        let c = if no_club { 0 } else { exe::player_regen_pick_best_club_for_player(this, p) };
         if c != 0 && contratar(p.addr(), c) != 0 {
             covered!("cqg_7 best club");
             let human: unsafe extern "stdcall" fn(usize) -> u32 = core::mem::transmute(FN_NEWS_CLUB_HAS_HUMAN_MANAGER);
@@ -549,7 +566,7 @@ pub(crate) unsafe extern "thiscall" fn regenerate_as_youth_player(this: usize, p
             }
         }
     } else if (!nation.is_null() && *((nation.addr() + nation::LEAGUE_SELECTED) as *const u8) == 0 && friendly_random(0xf) != 0) || friendly_random(0xa) == 0 {
-        let c = exe::player_regen_pick_club_from_nation_list(this, p);
+        let c = if no_club { 0 } else { exe::player_regen_pick_club_from_nation_list(this, p) };
         if c != 0 {
             let contratar: unsafe extern "stdcall" fn(usize, usize) -> u8 = core::mem::transmute(FN_PLAYER_REGEN_SIGN_FOR_CLUB);
             contratar(p.addr(), c);
@@ -1494,9 +1511,9 @@ pub(crate) unsafe fn non_player_age_limit(person: Staff, out: usize) -> i8 {
         8 | 9 => (5, 0x3c),
         _ => {
             if !person.club_job().is_null() || !person.national_job().is_null() {
-                (5, 0x3d)
+                if on(Opt::ManagersRetireLater) { (10, 0x41) } else { (5, 0x3d) }
             } else {
-                (10, 0x37)
+                (10, if on(Opt::ManagersRetireLater) { 0x41 } else { 0x37 })
             }
         }
     };
@@ -1852,7 +1869,10 @@ pub(crate) unsafe extern "thiscall" fn build_initial_retirement_list(this: usize
             && *((read_usize(G_STAFF_STATE_TABLE).wrapping_add((id as usize).wrapping_mul(staff_state::SIZE)) + staff_state::STATUS_FLAGS) as *const u8) & staff_state_status_flags::RETIREMENT_STATE == 0
         {
             let c = Contract(exe::contract_manager_get_contract(read_usize(G_CONTRACT_MANAGER), p));
-            if (c.is_null() || c.leaving_on_bosman() == 0) && exe::player_regen_check_initial_retirement(this, p, e.as_mut_ptr()) != 0 {
+            // the age comes after the decision, which draws, as in the patch
+            if (c.is_null() || c.leaving_on_bosman() == 0)
+                && exe::player_regen_check_initial_retirement(this, p, e.as_mut_ptr()) != 0
+                && !(on(Opt::RetireAfter34) && read_i8(p + staff::AGE) < 34) {
                 exe::player_regen_add_retirement(this, e.as_ptr());
             }
         }
@@ -1901,6 +1921,9 @@ pub(crate) unsafe extern "thiscall" fn find_new_retirements(this: usize) {
     let end = p.wrapping_add(read_usize(G_STAFF_COUNT).wrapping_mul(staff::SIZE));
     while p < end {
         'x: {
+            if on(Opt::RetireAfter34) && read_i8(p + staff::AGE) < 34 {
+                break 'x;
+            }
             if read_i8(p + staff::AGE) < 0x1e {
                 let c = read_usize(p + staff::CLUB_JOB);
                 if c != 0 {
@@ -2277,11 +2300,12 @@ pub(crate) unsafe extern "stdcall" fn retire_from_playing_staff(p: usize) {
 
 /// Youth with second nationality Basque Country may only join five specific clubs: true for other clubs.
 pub(crate) unsafe fn is_basque_restricted(player: Staff, club: usize) -> bool {
-    let e = player.second_nation();
-    if e.is_null() || read_usize(e.addr()) != read_usize(KEY_NATION_PAYS_BASQUE) {
+    let basque = |e: Nation| !e.is_null() && read_usize(e.addr()) == read_usize(KEY_NATION_PAYS_BASQUE);
+    let id = read_usize(club);
+
+    if !basque(player.second_nation()) {
         return false;
     }
-    let id = read_usize(club);
     ![0x9d0120usize, 0x9d0134, G_KEY_CLUB_REAL_SOCIEDAD_C_F, G_KEY_CLUB_REAL_SOCIEDAD_C_F_B, 0x9d0124].iter().any(|&g| read_usize(g) == id)
 }
 
@@ -2303,6 +2327,9 @@ pub(crate) unsafe fn can_club_bid(player: usize, club: usize) -> bool {
 /// SEH; the partner local is only read when `exe::club_get_linked_b_team` finds it (and writes it).
 /// Original: `PLAYER_REGEN::pick_best_club_for_player` (0x7ad0e0, player_regen.cpp, thiscall, ret 4).
 pub(crate) unsafe extern "thiscall" fn pick_best_club_for_player(_this: usize, player: usize) -> usize {
+    if on(Opt::RegenClubs) {
+        return crate::tweaks::escolher_clube(_this, player);
+    }
     let total = || (read_usize(G_CLUB_COUNT) as i32).wrapping_sub((read_usize(G_NATION_COUNT) as i32).wrapping_mul(2));
     let (mut melhor, mut melhor_nota) = (0usize, -25000i16);
     let mut eh_a = 0u32;
@@ -2314,7 +2341,7 @@ pub(crate) unsafe extern "thiscall" fn pick_best_club_for_player(_this: usize, p
             && !is_basque_restricted(Staff(player), club);
         if candidate {
             let squad = exe::database_count_club_squad(club, 0, 0);
-            if can_club_bid(player, club) && (squad as i8) < 0x32 {
+            if can_club_bid(player, club) && (squad as i8) < if on(Opt::RegensAnyClub) { 0x2d } else { 0x32 } {
                 // simplification: the original pushes the squad byte with garbage in the high bits; 0x7ad220 reads only the byte
                 let s = exe::player_regen_score_club_for_player(player, club, squad as u32) as i16;
                 if s > melhor_nota {
@@ -2613,6 +2640,9 @@ pub(crate) unsafe fn player_regen_is_on_shortlist(person: Staff) -> bool {
 /// `set_announced(0)`, the club (`set_club_id`, −1 if none) and the game date at +8 and +0x10; returns 1. Otherwise 0.
 /// Original: `player_regen_check_unemployed_retirement` (0x7a8050, player_regen.cpp, stdcall, ret 8).
 pub(crate) unsafe extern "stdcall" fn player_regen_check_unemployed_retirement(person: usize, out: usize) -> u8 {
+    if on(Opt::RetireIdle) {
+        return crate::tweaks::inativos::aposentadoria_do_desempregado(person, out);
+    }
     let out = RetirementEntry(out);
     let person = Staff(person);
     let mut without_record = false;
@@ -3470,7 +3500,8 @@ pub(crate) unsafe extern "thiscall" fn regenerate_as_non_player(_this: usize, pe
     *staff_state_byte(p, 9) = 0x9c; // state byte +9 (not named yet)
     p.set_first_name(exe::database_pick_first_name_for_nation(p.nation()));
     p.set_second_name(exe::database_pick_second_name_for_nation(p.nation()));
-    p.set_common_name(exe::database_get_empty_common_name(p.nation()));
+    let v = regen_common_name(p.nation());
+    p.set_common_name(v);
     call_thiscall_1(regen_non_player_fns::REMOVE_NICKNAME_FROM_ALL, read_usize(G_HUMAN_MANAGER), p);
     p.set_date_joined_club_year(read_i16(G_CURRENT_DATE_YEAR) as u16);
     write_i16(p.addr() + staff::DATE_JOINED_CLUB, read_i16(G_CURRENT_DATE));
@@ -4458,7 +4489,8 @@ pub(crate) unsafe fn decode_setup_loan(t: &mut SetupTokens, tail: usize, report:
     }
     let start = SetupDate { day: v[0], month: v[1].wrapping_sub(1), year: setup_year(v[2]) };
     let end = SetupDate { day: v[3], month: v[4].wrapping_sub(1), year: setup_year(v[5]) };
-    if !start.valid_day_month() || !(1980..=2010).contains(&start.year) || !end.valid_day_month() || !(1980..=2010).contains(&end.year) {
+    let years = 1980..=2010;
+    if !start.valid_day_month() || !years.contains(&start.year) || !end.valid_day_month() || !years.contains(&end.year) {
         return setup_bad(report, BAD_LOAN, t.rest);
     }
     if report != 0 {
@@ -4701,4 +4733,17 @@ impl SetupDate {
         exe::date_date_549f70(&mut d, self.day as i32 as u32, self.month as i32 as u32, self.year as i32 as u32, u32::MAX);
         d
     }
+}
+
+/// The common name of a youngster: empty, or by the option a Brazilian one for a Brazilian.
+unsafe fn regen_common_name(nation: Nation) -> usize {
+    if on(Opt::BrazilNicknames) && !nation.is_null() && read_u32(nation.addr()) == read_u32(KEY_NATION_BRAZIL) {
+        for _ in 0..10000 {
+            let row = read_usize(G_COMMON_NAME_TABLE).wrapping_add(friendly_random(read_i32(G_COMMON_NAME_COUNT)) as usize * 60);
+            if read_u32(row + names::NATION) == read_u32(KEY_NATION_BRAZIL) && read_u8(row) != 0 {
+                return row;
+            }
+        }
+    }
+    exe::database_get_empty_common_name(nation) as usize
 }

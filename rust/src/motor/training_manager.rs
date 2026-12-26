@@ -425,7 +425,7 @@ pub(crate) unsafe extern "thiscall" fn update_player_training(this: usize, p: us
                         let quer = (t > 0x32 && friendly_random(100 - t as i32) < 10) || (apt < 0xc && friendly_random(apt as i32) < 2);
                         let a = p.professionalism();
                         if quer && a < 0xf && friendly_random(a as i32) < 10 && read_usize(G_INJURY) != 0
-                            && exe::injury_get_player_injury_status(read_usize(G_INJURY), p) == 0 {
+                            && exe::injury_get_player_injury_status(read_usize(G_INJURY), p) == 0 && !on(Opt::NoTrainingComplaints) {
                             covered!("cqd_8 complains about position training");
                             exe::staff_contract_apply_event_flags(c, 0x8000, 0);
                             let m = (c + contract::MORALE) as *mut i8;
@@ -707,7 +707,8 @@ pub(crate) unsafe extern "thiscall" fn set_type(this: usize, slot: i8, kind: i8)
         5 => set_schedule_levels(this, [0xa, 0x32, 0xa, 0xa, 0]),
         6 => {
             covered!("cpu_8 goalkeepers");
-            set_schedule_levels(this, [0xa, 0xa, 0, 0xa, 0x32]); // cpu8: the goalkeeper training
+            let first = 0xa;
+            set_schedule_levels(this, [first, first, 0, 0xa, 0x32]); // cpu8: the goalkeeper training
         }
         0 | 7 => set_schedule_levels(this, [0; 5]),
         _ => {}

@@ -31,6 +31,10 @@ pub(crate) unsafe extern "C" fn compare_get_human_manager_record(manager: usize)
     r
 }
 
+/// Competitions and Nations & Clubs are grey and empty: their hundreds of entries and a long list of files together do
+/// not fit in the display list (1200 items).
+pub(crate) static mut SHORT_MENUS: bool = false;
+
 /// Builds the game menu bar for the current human manager: the background, then the menu of `mode` (1 the game
 /// menu, 2 the team menu, 3 the match menu) and the status item, and keeps the record of what was built.
 ///
@@ -221,7 +225,7 @@ pub(crate) unsafe extern "C" fn menubar_add_change_player_menu(area: u32, row: *
     covered!("tel35_5 change player menu");
     *row += 1;
     text(JOB_TEXT, 0xa5a800);
-    let heading = tel26_add_item(current_human_display(), [0x82, 0, 0, 0, 0, 0, *row as u32, 0x1021, 0, 0, 0xc, 1, tel35_colour(CHAT_COLOUR_BDE8),
+    let heading = tel26_add_item(current_human_display(), [0x82, 0, 0, 0, 0, 0, *row as u32, menu_style(0x1021, MenuIcon::ChangePlayer) as u32, 0, 0, 0xc, 1, tel35_colour(CHAT_COLOUR_BDE8),
         JOB_TEXT as u32, 0, 0, 0, area]);
     let popup = tel26_add_area(current_human_display(), [0, 0, 0, 0, 0, 0, 0, 0, 0x30, tel35_colour(MENU_ENTRY_COLOUR), heading]);
     exe::crt_qsort(keys.as_mut_ptr() as usize, count as u32, 4, 0x540270usize);
@@ -372,8 +376,7 @@ pub(crate) unsafe extern "C" fn manager_chat_screen_build() {
     exe::background_set_random_picture();
     exe::menubar_build(4, 0);
     let title = tel35_cdecl1(0x839570, 0);
-    let fore = exe::get_heading_colour(1) as u32;
-    let back = exe::get_heading_colour(0) as u32;
+    let (fore, back) = (exe::get_heading_colour(1) as u32, exe::get_heading_colour(0) as u32);
     exe::screenmanager_add_screen_title(G_SCREEN_MANAGER, back, fore, title);
     text(JOB_TEXT, 0xa5aac8);
     exe::screenmanager_add_screen_subtitle(G_SCREEN_MANAGER, JOB_TEXT, 1);
@@ -598,6 +601,21 @@ pub(crate) unsafe extern "C" fn menubar_handle_object_link(raw: u32) -> i32 {
     let item = raw as i16;
     if tel26_item_id(item) == 0x426 {
         exe::screenmanager_print_screen(G_SCREEN_MANAGER);
+    }
+    if tel26_item_id(item) as usize == COACH_OPEN {
+        coach_open();
+        return -4;
+    }
+    if tel26_item_id(item) as usize == CHALLENGE_OPEN {
+        challenge_open();
+        return -4;
+    }
+    if tel26_item_id(item) as usize == report::REPORT_ISSUE {
+        // (a click of a network player stays on its own PC: `report::client_click`)
+        if !menubar_command_remote() {
+            report::from_menu();
+        }
+        return -11;
     }
     if tel26_item_id(item) == 0x7d0 {
         let record = tel26_item_value(item) as usize;
@@ -880,28 +898,28 @@ pub(crate) unsafe fn menubar_build_game_menu(area: usize, rec: usize, context: i
     row += 1;
     menubar_text(0xa5a7a8);
     if read_u32(G_GAME_DATA_LOADED_FLAG) != 0 && menubar_can_add_manager() {
-        menubar_area_button(area, 0, row, 0xc, 1, colour_word(G_GUI_COLOUR_PALE_GREY), MENUBAR_TEXT, 0x3fb);
+        menubar_area_button(area, 0, row, new_bar_style(0x1021, MenuIcon::AddManager), 0xc, 1, colour_word(G_GUI_COLOUR_PALE_GREY), MENUBAR_TEXT, 0x3fb);
     } else {
-        menubar_area_text(area, row, 0x1021, 0x2c, 1, colour_word(G_GUI_COLOUR_PALE_GREY));
+        menubar_area_text(area, row, new_bar_style(0x1021, MenuIcon::AddManager), 0x2c, 1, colour_word(G_GUI_COLOUR_PALE_GREY));
     }
     if menubar_can_chat() {
         row += 1;
         menubar_text(0xa5a7a0);
-        menubar_area_button(area, 0, row, 0xc, 1, colour_word(MENUBAR_HEADING_COLOUR), MENUBAR_TEXT, 0x421);
+        menubar_area_button(area, 0, row, new_bar_style(0x1021, MenuIcon::Chat), 0xc, 1, colour_word(MENUBAR_HEADING_COLOUR), MENUBAR_TEXT, 0x421);
     }
     row += 1;
     menubar_text(0xa5a790);
     if read_u16(menubar_slot(screen_manager::NETWORK_SLOT)) == 0 && menubar_no_flagged_screens() {
-        menubar_area_button(area, 0, row, 0xc, 1, colour_word(G_GUI_COLOUR_YELLOW), MENUBAR_TEXT, 0x42f);
+        menubar_area_button(area, 0, row, new_bar_style(0x1021, MenuIcon::Restart), 0xc, 1, colour_word(G_GUI_COLOUR_YELLOW), MENUBAR_TEXT, 0x42f);
     } else {
-        menubar_area_text(area, row, 0x1021, 0x2c, 1, colour_word(G_GUI_COLOUR_YELLOW));
+        menubar_area_text(area, row, new_bar_style(0x1021, MenuIcon::Restart), 0x2c, 1, colour_word(G_GUI_COLOUR_YELLOW));
     }
     row += 1;
     menubar_text(0xa5a784);
     if menubar_no_flagged_screens() {
-        menubar_area_button(area, 0, row, 0xc, 1, colour_word(G_GUI_COLOUR_YELLOW), MENUBAR_TEXT, 0x402);
+        menubar_area_button(area, 0, row, new_bar_style(0x1021, MenuIcon::Exit), 0xc, 1, colour_word(G_GUI_COLOUR_YELLOW), MENUBAR_TEXT, 0x402);
     } else {
-        menubar_area_text(area, row, 0x1021, 0x2c, 1, colour_word(G_GUI_COLOUR_YELLOW));
+        menubar_area_text(area, row, new_bar_style(0x1021, MenuIcon::Exit), 0x2c, 1, colour_word(G_GUI_COLOUR_YELLOW));
     }
     if rec != 0 {
         write_u8(rec + menubar_record::MODE, 1);
@@ -983,7 +1001,7 @@ pub(crate) unsafe fn menubar_build_team_menu(area: usize, rec: usize, staff: usi
     if latest {
         covered!("tel26_6 team menu latest scores");
         menubar_text(0xa5a728);
-        let w = menubar_heading(2, row, 0x1021, 0xc, 1, colour_word(G_GUI_COLOUR_PALE_GREY), MENUBAR_TEXT, 0x418, area);
+        let w = menubar_heading(2, row, menu_style(0x1021, MenuIcon::Scores), 0xc, 1, colour_word(G_GUI_COLOUR_PALE_GREY), MENUBAR_TEXT, 0x418, area);
         write_u16(rec + menubar_record::CONTINUE_WIDGET, w as u16);
         write_u8(rec + menubar_record::CONTINUE_STATE, 3);
         write_i32(menubar_slot(MENUBAR_SLOT_CONTINUE_TIME), -1);
@@ -993,14 +1011,14 @@ pub(crate) unsafe fn menubar_build_team_menu(area: usize, rec: usize, staff: usi
     {
         covered!("tel26_6 team menu continue disabled");
         menubar_text(0xa16d24);
-        let w = menubar_heading(1, row, 0x1021, 0x2c, 1, colour_word(G_GUI_COLOUR_PALE_GREY), MENUBAR_TEXT, 0, area);
+        let w = menubar_heading(1, row, menu_style(0x1021, MenuIcon::Continue), 0x2c, 1, colour_word(G_GUI_COLOUR_PALE_GREY), MENUBAR_TEXT, 0, area);
         write_u16(rec + menubar_record::CONTINUE_WIDGET, w as u16);
         write_u8(rec + menubar_record::CONTINUE_STATE, 2);
         write_i32(menubar_slot(MENUBAR_SLOT_CONTINUE_TIME), -1);
     } else if exe::screenmanager_is_manager_done(SCREEN_MANAGER, read_usize(menubar_slot(MENUBAR_SLOT_MANAGER)) as u32) != 0 {
         covered!("tel26_6 team menu waiting for players");
         menubar_text(0xa16d34);
-        let w = menubar_heading(2, row, 0x1061, 0xc, 1, colour_word(G_GUI_COLOUR_PALE_GREY), MENUBAR_TEXT, 0x3e8, area);
+        let w = menubar_heading(2, row, menu_style(0x1061, MenuIcon::Continue), 0xc, 1, colour_word(G_GUI_COLOUR_PALE_GREY), MENUBAR_TEXT, 0x3e8, area);
         write_u16(rec + menubar_record::CONTINUE_WIDGET, w as u16);
         write_u8(rec + menubar_record::CONTINUE_STATE, 1);
         write_i32(menubar_slot(MENUBAR_SLOT_CONTINUE_TIME), -1);
@@ -1030,7 +1048,7 @@ pub(crate) unsafe fn menubar_build_team_menu(area: usize, rec: usize, staff: usi
             write_u32(rec + menubar_record::HOLIDAY_PENDING, 1);
             core::mem::transmute::<usize, MenubarThis0>(0x800000)(SCREEN_MANAGER);
         }
-        let w = menubar_heading(2, row, 0x1021, 0xc, font, colour, MENUBAR_TEXT, 0x3e8, area);
+        let w = menubar_heading(2, row, menu_style(0x1021, MenuIcon::Continue), 0xc, font, colour, MENUBAR_TEXT, 0x3e8, area);
         write_u16(rec + menubar_record::CONTINUE_WIDGET, w as u16);
         write_u8(rec + menubar_record::CONTINUE_STATE, 1);
     }
@@ -1042,6 +1060,14 @@ pub(crate) unsafe fn menubar_build_team_menu(area: usize, rec: usize, staff: usi
     let change_player: MenubarCdecl3 = core::mem::transmute(FN_MENUBAR_ADD_CHANGE_PLAYER_MENU);
     change_player(area, &mut row as *mut i32 as usize, (m == 0) as usize);
     row += 1;
+    if !new_menu_bar() && coach_button() {
+        menubar_heading(2, row, menu_style(0x1021, MenuIcon::Coach), 0xc, 1, colour_word(G_GUI_COLOUR_YELLOW), c"Coach".as_ptr() as usize, COACH_OPEN, area);
+        row += 1;
+    }
+    if !new_menu_bar() && challenge_button() {
+        menubar_heading(2, row, menu_style(0x1021, MenuIcon::Challenge), 0xc, 1, colour_word(G_GUI_COLOUR_YELLOW), c"CM Challenge".as_ptr() as usize, CHALLENGE_OPEN, area);
+        row += 1;
+    }
     menubar_game_options_menu(area, row);
     write_u8(rec + menubar_record::MODE, 2);
     write_i32(rec + menubar_record::CONTEXT, context);
@@ -1060,17 +1086,17 @@ pub(crate) unsafe fn menubar_build_match_menu(area: usize, rec: usize, m: usize,
     menubar_arrows(row);
     row += 1;
     menubar_text(0xa16d54);
-    menubar_heading(1, row, 0x1061, 0xc, 1, colour_word(G_GUI_COLOUR_PALE_GREY), MENUBAR_TEXT, 0, area);
+    menubar_heading(1, row, menu_style(0x1061, MenuIcon::Pause), 0xc, 1, colour_word(G_GUI_COLOUR_PALE_GREY), MENUBAR_TEXT, 0, area);
     row += 1;
     for side in [0x20usize, 0x24] {
         let team = Club(read_usize(m + side));
         let g = (team.short_gender_name() as i8) as i32;
         text(MENUBAR_TEXT, 0xa16428, g, g, team.addr() + club::SHORT_NAME);
-        menubar_area_text(area, row, 0x1021, 0x2c, 1, colour_word(G_GUI_COLOUR_PALE_GREY));
+        menubar_area_text(area, row, new_bar_style(0x1021, MenuIcon::Tactics), 0x2c, 1, colour_word(G_GUI_COLOUR_PALE_GREY));
         row += 1;
     }
     menubar_text(0xa16414);
-    menubar_area_text(area, row, 0x1021, 0x2c, 1, colour_word(G_GUI_COLOUR_PALE_GREY));
+    menubar_area_text(area, row, new_bar_style(0x1021, MenuIcon::Speed), 0x2c, 1, colour_word(G_GUI_COLOUR_PALE_GREY));
     write_u8(rec + menubar_record::MODE, 3);
     write_i32(rec + menubar_record::CONTEXT, context);
 }
@@ -1561,9 +1587,9 @@ pub(crate) unsafe fn menubar_area_text(area: usize, row: i32, style: usize, flag
 
 /// `ScreenManager::add_area_button` with data 0.
 #[allow(clippy::too_many_arguments)]
-pub(crate) unsafe fn menubar_area_button(area: usize, column: usize, row: i32, flags: usize, font: usize, colour: usize, text: usize, id: usize) {
+pub(crate) unsafe fn menubar_area_button(area: usize, column: usize, row: i32, style: usize, flags: usize, font: usize, colour: usize, text: usize, id: usize) {
     let f: ListCellFn = core::mem::transmute(FN_SCREENMANAGER_ADD_AREA_BUTTON);
-    f(SCREEN_MANAGER, area, column, row as usize, 0x1021, 0, flags, font, colour, text, id, 0);
+    f(SCREEN_MANAGER, area, column, row as usize, style, 0, flags, font, colour, text, id, 0);
 }
 
 /// A menu heading or a top-level item of the bar (`kind` 0x82 opens a menu, 2 an item, 1 an inactive item).
@@ -1608,11 +1634,15 @@ pub(crate) unsafe fn menubar_arrows(row: i32) {
     let format: MenubarSprintf = core::mem::transmute(FN_CRT_SPRINTF);
     let arrows = menubar_area([5, 10, 0x55, 0x24e, 2, 0, 0xd, 0, 1, 0, usize::MAX]);
     for (column, symbol, text, id) in [(0usize, 0x28usize, 0xa16444usize, -2isize), (1, 0x29, 0xa16440, -3)] {
-        if read_i32(G_FONT_MODE) != -1 {
+        if on(Opt::ModernLook) {
+            let f: ListCellFn = core::mem::transmute(FN_SCREENMANAGER_ADD_AREA_BUTTON);
+            let style = menu_style(0x1021, if column == 0 { MenuIcon::Back } else { MenuIcon::Forward });
+            f(SCREEN_MANAGER, arrows, column, row as usize, style, 0, 0xc, 1, colour_word(G_GUI_COLOUR_YELLOW), c"".as_ptr() as usize, id as usize, 0);
+        } else if read_i32(G_FONT_MODE) != -1 {
             format(MENUBAR_TEXT, 0x99ec1c, symbol);
-            menubar_area_button(arrows, column, row, 0xc, 0, colour_word(G_GUI_COLOUR_YELLOW), MENUBAR_TEXT, id as usize);
+            menubar_area_button(arrows, column, row, 0x1021, 0xc, 0, colour_word(G_GUI_COLOUR_YELLOW), MENUBAR_TEXT, id as usize);
         } else {
-            menubar_area_button(arrows, column, row, 0xc, 1, colour_word(G_GUI_COLOUR_PALE_GREY), text, id as usize);
+            menubar_area_button(arrows, column, row, 0x1021, 0xc, 1, colour_word(G_GUI_COLOUR_PALE_GREY), text, id as usize);
         }
     }
 }
@@ -1641,13 +1671,14 @@ pub(crate) unsafe fn menubar_manager_menu(area: usize, row: i32, staff: usize, r
     if menubar_count_humans(0) == 0 || staff.is_null() || menubar_being_created() {
         covered!("tel26_6 manager menu inactive");
         menubar_text(0xa5a558);
-        menubar_area_text(area, row, 0x1021, 0x2c, 1, colour_word(MENUBAR_HEADING_COLOUR));
+        menubar_area_text(area, row, new_bar_style(0x1021, MenuIcon::Manager), 0x2c, 1, colour_word(MENUBAR_HEADING_COLOUR));
         return;
     }
     covered!("tel26_6 manager menu");
     exe::database_format_staff_name(staff, MENUBAR_TEXT, 0x7d0, 1);
     exe::utils_break_line_near_middle(MENUBAR_TEXT as *mut u8, 1, 1);
-    let heading = menubar_heading(0x82, row, 0x1021, 0xc, 1, colour_word(MENUBAR_HEADING_COLOUR), MENUBAR_TEXT, 0, area);
+    let name_colour = if on(Opt::CyanManagerName) { PATCHED_NAME_COLOUR as usize } else { colour_word(MENUBAR_HEADING_COLOUR) };
+    let heading = menubar_heading(0x82, row, menu_style(0x1021, MenuIcon::Manager), 0xc, 1, name_colour, MENUBAR_TEXT, 0, area);
     let menu = menubar_submenu(heading);
     let hm = || read_usize(G_HUMAN_MANAGER);
     let free = || read_u16(menubar_slot(MENUBAR_SLOT_LOCKED)) == 0 && m == 0;
@@ -1748,6 +1779,15 @@ pub(crate) unsafe fn menubar_manager_menu(area: usize, row: i32, staff: usize, r
         text(MENUBAR_TEXT, 0xa5a570, MENUBAR_EMPTY);
         menubar_entry(MENUBAR_TEXT, 1, 0x414, 0, abuse);
     }
+    if new_menu_bar() && (challenge_button() || coach_button()) {
+        menubar_separator(menu);
+        if challenge_button() {
+            menubar_entry(c"CM Challenge".as_ptr() as usize, 1, CHALLENGE_OPEN, 0, menu);
+        }
+        if coach_button() {
+            menubar_entry(c"AI Coach".as_ptr() as usize, 1, COACH_OPEN, 0, menu);
+        }
+    }
     menubar_separator(menu);
     menubar_text(0xa5a568);
     menubar_entry_if(free(), 0x3f2, menu);
@@ -1764,6 +1804,11 @@ pub(crate) unsafe fn menubar_manager_menu(area: usize, row: i32, staff: usize, r
 /// (`AWARD_MANAGER::find_nation_awards`), a separator and "Awards" (0x7d4). Rows 0 and 1 add a separator, their awards
 /// and "FIFA Rankings" (0x3f3); row 3 a separator, its awards and "UEFA Coefficients" (0x40c).
 pub(crate) unsafe fn menubar_competitions_menu(area: usize, row: i32) {
+    if SHORT_MENUS {
+        menubar_text(0x98ed18);
+        menubar_heading(1, row, menu_style(0x1021, MenuIcon::Competitions), 0x2c, 1, colour_word(G_GUI_COLOUR_PALE_GREY), MENUBAR_TEXT, 0, area);
+        return;
+    }
     covered!("tel26_6 competitions menu");
     let text: MenubarSprintf = core::mem::transmute(FN_LANGLIB_SPRINTF);
     let format: MenubarSprintf = core::mem::transmute(FN_CRT_SPRINTF);
@@ -1772,7 +1817,7 @@ pub(crate) unsafe fn menubar_competitions_menu(area: usize, row: i32) {
     let separator: MenubarThis1 = core::mem::transmute(FN_MENUBAR_ADD_SEPARATOR);
     let find_nation_awards: MenubarThis1 = core::mem::transmute(FN_AWARD_MANAGER_FIND_NATION_AWARDS);
     menubar_text(0x98ed18);
-    let heading = menubar_heading(0x82, row, 0x1021, 0xc, 1, colour_word(G_GUI_COLOUR_PALE_GREY), MENUBAR_TEXT, 0, area);
+    let heading = menubar_heading(0x82, row, menu_style(0x1021, MenuIcon::Competitions), 0xc, 1, colour_word(G_GUI_COLOUR_PALE_GREY), MENUBAR_TEXT, 0, area);
     let comps = menubar_submenu(heading);
     let mut last = 0xffu8;
     let mut part = 0usize;
@@ -1783,7 +1828,7 @@ pub(crate) unsafe fn menubar_competitions_menu(area: usize, row: i32) {
     let awards_of = |w: usize| read_u32(read_usize(read_usize(w + 4)) + 5) as usize;
     for i in 0..0x23usize {
         let c = read_i8(order + i);
-        let entry = (G_LEAGUE_TABLE as isize + c as isize * 0x48) as usize;
+        let entry = 0xb63d60usize.wrapping_add(((c as isize) * 72) as usize);
         if read_usize(entry + key_nation_record::COMP_LIST) == 0 {
             continue;
         }
@@ -1882,8 +1927,9 @@ pub(crate) unsafe fn menubar_nations_and_find_menus(area: usize, row: &mut i32) 
     let text: MenubarSprintf = core::mem::transmute(FN_LANGLIB_SPRINTF);
     *row += 1;
     menubar_text(0xa5a50c);
-    let heading = menubar_heading(0x82, *row, 0x1021, 0xc, 1, colour_word(G_GUI_COLOUR_PALE_GREY), MENUBAR_TEXT, 0, area);
-    let menu = menubar_submenu(heading);
+    let (kind, flags) = if SHORT_MENUS { (1, 0x2c) } else { (0x82, 0xc) };
+    let heading = menubar_heading(kind, *row, menu_style(0x1021, MenuIcon::Nations), flags, 1, colour_word(G_GUI_COLOUR_PALE_GREY), MENUBAR_TEXT, 0, area);
+    let menu = if SHORT_MENUS { 0 } else { menubar_submenu(heading) };
     for (format, comment, id, list) in [
         (0x9c9f64usize, false, 0x3f4usize, 0x765010usize),
         (0x9c9f58, false, 0x3f5, 0x765010),
@@ -1892,6 +1938,9 @@ pub(crate) unsafe fn menubar_nations_and_find_menus(area: usize, row: &mut i32) 
         (0x9c9f40, false, 0x3f8, 0x7651e0),
         (0x9c9f1c, true, 0x3f9, 0x765010),
     ] {
+        if SHORT_MENUS {
+            break;
+        }
         if comment {
             text(MENUBAR_TEXT, format, MENUBAR_EMPTY);
         } else {
@@ -1903,7 +1952,7 @@ pub(crate) unsafe fn menubar_nations_and_find_menus(area: usize, row: &mut i32) 
     }
     *row += 1;
     menubar_text(0xa5a504);
-    let heading = menubar_heading(0x82, *row, 0x1021, 0xc, 1, colour_word(G_GUI_COLOUR_PALE_GREY), MENUBAR_TEXT, 0, area);
+    let heading = menubar_heading(0x82, *row, menu_style(0x1021, MenuIcon::Find), 0xc, 1, colour_word(G_GUI_COLOUR_PALE_GREY), MENUBAR_TEXT, 0, area);
     let find = menubar_submenu(heading);
     for (format, data) in [(0x9ca010usize, 1usize), (0x9ca08c, 2), (0x9ca080, 3)] {
         menubar_text(format);
@@ -1931,7 +1980,7 @@ pub(crate) unsafe fn menubar_nations_and_find_menus(area: usize, row: &mut i32) 
 pub(crate) unsafe fn menubar_game_options_menu(area: usize, row: i32) {
     let text: MenubarSprintf = core::mem::transmute(FN_LANGLIB_SPRINTF);
     menubar_text(0xa5a4c0);
-    let heading = menubar_heading(0x82, row, 0x1021, 0xc, 1, colour_word(G_GUI_COLOUR_YELLOW), MENUBAR_TEXT, 0, area);
+    let heading = menubar_heading(0x82, row, menu_style(0x1021, MenuIcon::Options), 0xc, 1, colour_word(G_GUI_COLOUR_YELLOW), MENUBAR_TEXT, 0, area);
     let menu = menubar_submenu(heading);
     let local = || read_u16(menubar_slot(screen_manager::NETWORK_SLOT)) == 0;
     menubar_text(0xa5a4b4);
@@ -1947,6 +1996,9 @@ pub(crate) unsafe fn menubar_game_options_menu(area: usize, row: i32) {
     for (format, id) in [(0xa5a46cusize, 0x423usize), (0xa5a458, 0x431), (0x9ce514, 0x42a), (0x9b52fc, 0x42b), (0x9b53b4, 0x42c)] {
         menubar_text(format);
         menubar_entry(MENUBAR_TEXT, 1, id, 0, menu);
+    }
+    if on(Opt::ReportIssue) {
+        menubar_entry(c"Report Issue".as_ptr() as usize, 1, report::REPORT_ISSUE, 0, menu);
     }
     text(MENUBAR_TEXT, 0xa5a42c, MENUBAR_EMPTY);
     menubar_entry_if(local() && menubar_no_flagged_screens(), 0x42f, menu);
@@ -2019,8 +2071,7 @@ pub(crate) unsafe fn menubar_command_person_confirm(person: usize, question: usi
 pub(crate) unsafe fn menubar_command_file_dialog(heading: usize, name: usize, code: u32, last: u32) {
     let text: MenubarSprintf = core::mem::transmute(FN_LANGLIB_SPRINTF);
     let folder = read_usize(G_CONFIG) + MENUBAR_CONFIG_SAVE_FOLDER;
-    let back = menubar_command_colour(0);
-    let fore = menubar_command_colour(1);
+    let (fore, back) = (exe::get_heading_colour(1) as u32, exe::get_heading_colour(0) as u32);
     let (mut p, mut h) = ([0u8; 200], [0u8; 200]);
     let p = text(p.as_mut_ptr() as usize, 0x9907f4, 1u32, folder, MENUBAR_SAVE_EXTENSION, name, MENUBAR_SAVE_NAME_CHECK, fore, back, code,
         0u32, 0u32, 0u32, last) as u32 as usize;
@@ -2150,13 +2201,13 @@ pub(crate) unsafe fn menubar_command_continue_button(t: &mut MenubarCommandTick)
         if state != 1 {
             if exe::screenmanager_is_manager_done(SCREEN_MANAGER, menubar_command_manager() as u32) != 0 {
                 covered!("tel35_7 waiting for players button");
-                menubar_command_set_continue(t, 0xa16d34, Some(0x1061), 2, 0xc, 0x3e8, 1);
+                menubar_command_set_continue(t, 0xa16d34, Some(menu_style(0x1061, MenuIcon::Continue) as u32), 2, 0xc, 0x3e8, 1);
             } else {
                 if state == 3 {
                     return Some(-11);
                 }
                 covered!("tel35_7 continue button");
-                menubar_command_set_continue(t, 0xa16d24, Some(0x1021), 2, 0xc, 0x3e8, 1);
+                menubar_command_set_continue(t, 0xa16d24, Some(menu_style(0x1021, MenuIcon::Continue) as u32), 2, 0xc, 0x3e8, 1);
             }
         }
     } else if state != 2 {
@@ -2582,8 +2633,7 @@ pub(crate) unsafe fn menubar_command_game_menu(id: u16) -> i32 {
                 menubar_answer::EXIT_GAME
             };
             let text: MenubarSprintf = core::mem::transmute(FN_LANGLIB_SPRINTF);
-            let back = menubar_command_colour(0);
-            let fore = menubar_command_colour(1);
+            let (fore, back) = (exe::get_heading_colour(1) as u32, exe::get_heading_colour(0) as u32);
             let mut h = [0u8; 200];
             let h = text(h.as_mut_ptr() as usize, 0x9909b8, MENUBAR_TEXT, 1u32, fore, back, code) as u32 as usize;
             let title = menubar_command_game_title(h);

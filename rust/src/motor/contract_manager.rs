@@ -2019,6 +2019,11 @@ pub(crate) unsafe extern "thiscall" fn end_loan(this: usize, person: usize) {
     let person = Staff(person);
     let mut club = (person.club_job().addr() as u32) as usize;
     if club == 0 {
+        if on(Opt::SmarterLoans) {
+            // as the daily pass does: only the loan contract goes
+            core::mem::transmute::<usize, unsafe extern "thiscall" fn(usize, usize)>(0x4d0bd0)(this, person.addr());
+            return;
+        }
         show_contract_error_box(0x1729);
         return;
     }
@@ -3803,7 +3808,7 @@ pub(crate) unsafe extern "thiscall" fn contract_manager_daily_update(this: usize
                 i += 1;
                 table += staff::SIZE;
             }
-            contract_day_decisions(this, date);
+            crate::timed!("contracts: decisions", contract_day_decisions(this, date));
         }
         _ => {}
     }
@@ -5796,13 +5801,13 @@ pub(crate) unsafe fn contract_day_status(c: Contract) -> u8 {
 /// The AI renewal offer of the contracts' day: `exe::contract_manager_offer_contract` with no club, no output, slot −1,
 /// the factor and mode 2. Returns its result.
 pub(crate) unsafe fn contract_day_offer(this: usize, p: Staff, factor: f64) -> u32 {
-    exe::contract_manager_offer_contract(this, p, 0, 0, -1, factor, 2)
+    crate::timed!("contracts: renewal offer", exe::contract_manager_offer_contract(this, p, 0, 0, -1, factor, 2))
 }
 
 /// The person goes on the clubs' shortlists (`exe::shortlist_manager_add_player_to_club_shortlists` with 1).
 pub(crate) unsafe fn contract_day_shortlist(p: Staff) {
     let sm = read_usize(read_usize(G_TRANSFER_MANAGER) + transfer_manager_fields::SHORTLIST_MANAGER);
-    exe::shortlist_manager_add_player_to_club_shortlists(sm, p, 1);
+    crate::timed!("contracts: offered to the clubs", exe::shortlist_manager_add_player_to_club_shortlists(sm, p, 1));
 }
 
 /// The contract expiry news (`post_contract_expiry_news` 0x4d6790, Rust; thiscall, ret 0x10) through its address.

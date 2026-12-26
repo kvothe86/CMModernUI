@@ -395,6 +395,9 @@ pub(crate) unsafe extern "thiscall" fn transfer_rules_can_sign_player(this: usiz
         };
     }
     let foreign = |p: usize| exe::database_is_staff_foreign(p, club.nation().addr(), 1) != 0;
+    if on(Opt::NoForeignLimits) {
+        foreign_limit = 50;
+    }
     if player != 0 && foreign(player) && foreign_limit != -1 && squad_count_reaches(club, foreign_limit, foreign) {
         covered!("sx21_1 foreign limit");
         if !reason.is_null() {

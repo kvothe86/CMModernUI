@@ -1,4 +1,5 @@
 use super::*;
+use cm0102_base::hd;
 
 /// National team club of the nation with the given id (database_get_national_team).
 pub(crate) unsafe fn national_team_of_nation_id(id: usize) -> usize {
@@ -1132,6 +1133,7 @@ pub(crate) unsafe extern "C" fn gui_free_image(image: usize) {
     if image == 0 {
         return;
     }
+    cm0102_base::fina::forget(image);
     let pixels = read_usize(image + gui_image::PIXELS); // the image's pixel buffer
     if pixels != 0 {
         exe::crt_free(pixels);
@@ -1472,6 +1474,7 @@ pub(crate) unsafe extern "C" fn gui_draw_glyph(x: i32, y: i32, colour: u32, glyp
     if read_u32(DISPLAY_OFF) != 0 || read_usize(BACK_BUFFER) == 0 || glyph == 0 {
         return;
     }
+    let colour = if on(Opt::ModernLook) { look_glyph(x, y, colour) } else { colour };
     let (w, h) = (read_u8(glyph) as i32, read_u8(glyph + 1) as i32);
     let mut rect = [0i32; 4];
     if clip_rect_to_surface(x, y, x + w - 1, y + h - 1, &mut rect) == 0 {
@@ -1544,14 +1547,17 @@ pub(crate) unsafe extern "C" fn gui_save_screen_image(x0: i32, y0: i32, x1: i32,
     let pitch = read_i32(desc.as_ptr() as usize + SURFACE_DESC_PITCH) / 2;
     let mut src = read_usize(desc.as_ptr() as usize + SURFACE_DESC_SURFACE);
     let mut dst = read_usize(target + gui_image::PIXELS);
-    for _ in rect[1]..=rect[3] {
+    let fine = cm0102_base::fina::image(target, (w * h) as usize);
+    for k in 0..=(rect[3] - rect[1]) as usize {
         let row = (read_i32(target) * 2) as usize;
+        cm0102_base::fina::save_row(fine, k, src, w as usize);
         core::ptr::copy(src as *const u8, dst as *mut u8, row);
         src = src.wrapping_add(((pitch as isize) * 2) as usize);
         dst += row;
     }
     core::ptr::copy_nonoverlapping(SCREEN_PIXEL_FORMAT as *const u8, (target + gui_image::PIXEL_FORMAT) as *mut u8, 0x20);
     unlock_back_buffer();
+    hd::save(target, rect);
     target
 }
 
@@ -1574,13 +1580,16 @@ pub(crate) unsafe extern "C" fn gui_restore_screen_image(x: i32, y: i32, image: 
     let pitch = read_i32(desc.as_ptr() as usize + SURFACE_DESC_PITCH) / 2;
     let mut dst = read_usize(desc.as_ptr() as usize + SURFACE_DESC_SURFACE);
     let mut src = read_usize(image + gui_image::PIXELS);
-    for _ in rect[1]..=rect[3] {
+    let count = (read_i32(image) * read_i32(image + 4)) as usize;
+    for k in 0..=(rect[3] - rect[1]) as usize {
         let row = (read_i32(image) * 2) as usize;
         core::ptr::copy(src as *const u8, dst as *mut u8, row);
+        cm0102_base::fina::restore_row(image, count, k, dst, row / 2);
         dst = dst.wrapping_add(((pitch as isize) * 2) as usize);
         src += row;
     }
     unlock_back_buffer();
+    hd::restore(image, rect);
 }
 
 /// Comparers: what draws or allocates runs only the original; the pure conversions and metrics side by side.
@@ -1688,6 +1697,9 @@ pub(crate) unsafe extern "C" fn gui_init_palette_colours() {
         };
         write_u16(colour, graphics_rgb_to_pixel(r as u32, g as u32, b as u32, 0));
     }
+    if on(Opt::ModernLook) {
+        look_colours();
+    }
 }
 
 /// Draws the rectangle (x0, y0)-(x1, y1) on the back buffer: with bit 0 of `style` its outline as four dashed lines
@@ -1704,8 +1716,10 @@ pub(crate) unsafe extern "C" fn graphics_draw_rect(x0: i32, y0: i32, x1: i32, y1
     for (bit, line_style) in [(1u8, 1u32), (2, 2)] {
         if style as u8 & bit != 0 {
             exe::graphics_draw_line(x0, y0, x1, y0, line_style, colour);
-            exe::graphics_draw_line(x1, y0, x1, y1, line_style, colour);
-            exe::graphics_draw_line(x1, y1, x0, y1, line_style, colour);
+            hd::at_far_end(true, || {
+                exe::graphics_draw_line(x1, y0, x1, y1, line_style, colour);
+                exe::graphics_draw_line(x1, y1, x0, y1, line_style, colour);
+            });
             exe::graphics_draw_line(x0, y1, x0, y0, line_style, colour);
             return;
         }
@@ -1747,7 +1761,7 @@ pub(crate) unsafe extern "C" fn gui_greyscale_rect(x0: i32, y0: i32, x1: i32, y1
     }
     let pitch = read_i32(desc.as_ptr() as usize + SURFACE_DESC_PITCH) / 2;
     let mut row = read_usize(desc.as_ptr() as usize + SURFACE_DESC_SURFACE);
-    for _ in rect[1]..=rect[3] {
+    hd::both(rect, || for _ in rect[1]..=rect[3] {
         let mut pixel = row;
         for _ in rect[0]..=rect[2] {
             let grey = if read_u32(DISPLAY_OFF) != 0 {
@@ -1761,7 +1775,10 @@ pub(crate) unsafe extern "C" fn gui_greyscale_rect(x0: i32, y0: i32, x1: i32, y1
             pixel += 2;
         }
         row = row.wrapping_add(((pitch as isize) * 2) as usize);
-    }
+    }, || hd::change(rect, |c| {
+        let [_, r, g, b] = c.to_be_bytes();
+        (r as u32 + g as u32 + b as u32) / 3 * 0x10101
+    }));
     unlock_back_buffer();
 }
 
@@ -1843,13 +1860,25 @@ pub(crate) unsafe extern "C" fn graphics_draw_line(x0: i32, y0: i32, x1: i32, y1
     if bounds[1] == bounds[3] || bounds[0] == bounds[2] {
         let Some((surface, pitch)) = lock_back_buffer_pixels(&bounds, 0x21) else { return };
         let (first, last, step) = if bounds[1] == bounds[3] { (bounds[0], bounds[2], 2isize) } else { (bounds[1], bounds[3], pitch as isize * 2) };
-        let mut pixel = surface;
-        for k in first..=last {
-            if solid || (k - first) % 6 < 4 {
-                write_u16(pixel, colour);
+        hd::both(bounds, || {
+            let mut pixel = surface;
+            for k in first..=last {
+                if solid || (k - first) % 6 < 4 {
+                    write_u16(pixel, colour);
+                }
+                pixel = pixel.wrapping_add(step as usize);
             }
-            pixel = pixel.wrapping_add(step as usize);
-        }
+        }, || {
+            let (ink, along) = (cm0102_base::fina::from_16(colour), (bounds[1] != bounds[3]) as usize);
+            if solid {
+                return hd::fill(bounds, ink);
+            }
+            for k in (first..=last).step_by(6) {
+                let mut dash = bounds;
+                (dash[along], dash[along + 2]) = (k, (k + 3).min(last));
+                hd::fill(dash, ink);
+            }
+        });
         unlock_back_buffer();
         return;
     }
@@ -1857,6 +1886,36 @@ pub(crate) unsafe extern "C" fn graphics_draw_line(x0: i32, y0: i32, x1: i32, y1
     let screen = [0, 0, read_i32(SCREEN_WIDTH) - 1, read_i32(SCREEN_HEIGHT) - 1];
     let Some((surface, pitch)) = lock_back_buffer_pixels(&screen, 0x21) else { return };
     let inside = |x: i32, y: i32| x >= bounds[0] && x <= bounds[2] && y >= bounds[1] && y <= bounds[3];
+    if on(Opt::ModernLook) {
+        // the look: each step shares its colour over the two pixels beside the line
+        let ink = unpack_pixel(colour as u32, SCREEN_PIXEL_FORMAT);
+        let steep = (x1 - x0).abs() < (y1 - y0).abs();
+        let (from, to) = if steep { ((y0, x0), (y1, x1)) } else { ((x0, y0), (x1, y1)) };
+        let ((a0, b0), (a1, b1)) = if from.0 <= to.0 { (from, to) } else { (to, from) };
+        hd::both(bounds, || for a in a0..=a1 {
+            if !solid && (a - a0) % 6 >= 4 {
+                continue;
+            }
+            let b = b0 as f32 + (b1 - b0) as f32 * (a - a0) as f32 / (a1 - a0) as f32;
+            let (low, share) = (b.floor() as i32, b - b.floor());
+            for (b, share) in [(low, 1.0 - share), (low + 1, share)] {
+                let (x, y) = if steep { (b, a) } else { (a, b) };
+                if inside(x, y) {
+                    blend_ink(pixel_at(surface, pitch, x, y), ink, share);
+                }
+            }
+        }, || {
+            let (long, over) = ((a1 - a0) as f32, (b1 - b0) as f32);
+            let length = (long * long + over * over).sqrt();
+            hd::paint(bounds, false, |x, y| {
+                let (a, b) = if steep { (y - a0 as f32, x - b0 as f32) } else { (x - a0 as f32, y - b0 as f32) };
+                let share = hd::rim(1.0 - (b * long - a * over).abs() / length);
+                (ink.map(i32::from), if solid || (a + 0.5).rem_euclid(6.0) < 4.0 { share } else { 0.0 })
+            });
+        });
+        unlock_back_buffer();
+        return;
+    }
     let mut drawn = 0i32;
     let mut plot = |x: i32, y: i32, first: bool| {
         if inside(x, y) {
@@ -1895,6 +1954,26 @@ pub(crate) unsafe extern "C" fn graphics_draw_line(x0: i32, y0: i32, x1: i32, y1
     unlock_back_buffer();
 }
 
+/// `share` of a colour over a pixel of the screen.
+unsafe fn blend_ink(pixel: usize, ink: [u8; 3], share: f32) {
+    if share > 0.0 {
+        let under = cm0102_base::fina::read(pixel);
+        cm0102_base::fina::write(pixel, core::array::from_fn(|k| (ink[k] as f32 * share + under[k] as f32 * (1.0 - share) + 0.5) as u8));
+    }
+}
+
+/// The look's circle, where the original's stands, with a smooth edge.
+unsafe fn smooth_circle([left, top, right, bottom]: [i32; 4], style: u32, colour: u32) {
+    let ink = unpack_pixel(colour, SCREEN_PIXEL_FORMAT).map(i32::from);
+    let (cx, cy, radius) = (((right - left + 1) / 2 + left) as f32, ((bottom - top + 1) / 2 + top) as f32, ((bottom - top + 1) / 2) as f32);
+    paint_shape([left - 1, top - 1, right + 1, bottom + 1], false, |x, y| {
+        let (dx, dy) = (x - cx, y - cy);
+        let away = (dx * dx + dy * dy).sqrt() - radius;
+        let share = hd::rim(if style & 4 != 0 { 0.5 - away } else { 1.0 - away.abs() });
+        (ink, if share > 0.0 && (style & 6 != 0 || (dy.atan2(dx) * radius).rem_euclid(6.0) < 4.0) { share } else { 0.0 })
+    });
+}
+
 /// Darkens the box (x0, y0)-(x1, y1) of the back buffer to 60 %: each pixel replaced by its entry in `DARKEN_TABLE`,
 /// which is built on the first use (when its last word is still 0) with `gui_scale_colour`(colour, 60) for every
 /// colour. Nothing when the display is off, without a back buffer, when the box does not lie fully on the screen or when
@@ -1915,12 +1994,12 @@ pub(crate) unsafe extern "C" fn gui_darken_rect(x0: i32, y0: i32, x1: i32, y1: i
         }
     }
     let Some((surface, pitch)) = lock_back_buffer_pixels(&rect, 0x21) else { return };
-    for y in rect[1]..=rect[3] {
+    hd::both(rect, || for y in rect[1]..=rect[3] {
         for x in rect[0]..=rect[2] {
             let pixel = pixel_at(surface, pitch, x - rect[0], y - rect[1]);
-            write_u16(pixel, read_u16(DARKEN_TABLE + read_u16(pixel) as usize * 2));
+            cm0102_base::fina::write(pixel, cm0102_base::fina::read(pixel).map(|c| (c as u32 * 60 / 100) as u8));
         }
-    }
+    }, || hd::change(rect, |c| u32::from_be_bytes(c.to_be_bytes().map(|c| (c as u32 * 60 / 100) as u8))));
     unlock_back_buffer();
 }
 
@@ -2110,17 +2189,34 @@ pub(crate) unsafe extern "C" fn graphics_fade_rect(x0: i32, y0: i32, x1: i32, y1
         }
     }
     covered!("sbC_1 fade");
-    for frame in 0..=frames as usize {
+    // changed: every pixel looked up its own shade list and every step was drawn, a second or more on a 1920x1080
+    // screen; now one table per step, and steps are skipped so that the fade takes at most 12 ms a step
+    let start = std::time::Instant::now();
+    let mut table = vec![0u16; 0x10000];
+    let width = (rect[2] - rect[0] + 1) as usize;
+    let mut frame = 0usize;
+    loop {
+        for (colour, &s) in shades.iter().enumerate().filter(|(_, &s)| s != 0) {
+            table[colour] = read_u16(s + frame * 2);
+        }
         let Some((surface, pitch)) = lock_back_buffer_pixels(&rect, 0x21) else { return };
-        let mut source = pixels;
         for y in 0..=rect[3] - rect[1] {
-            for x in 0..=rect[2] - rect[0] {
-                write_u16(pixel_at(surface, pitch, x, y), read_u16(shades[read_u16(source) as usize] + frame * 2));
-                source += 2;
+            let source = core::slice::from_raw_parts((pixels + y as usize * width * 2) as *const u16, width);
+            let row = core::slice::from_raw_parts_mut(pixel_at(surface, pitch, 0, y) as *mut u16, width);
+            for (p, &c) in row.iter_mut().zip(source) {
+                *p = table[c as usize];
             }
         }
         unlock_back_buffer();
+        // ponytail: the steps of the fade are the stretched picture, a few hundredths of a second; the last one is sharp
+        if frame == frames as usize {
+            hd::restore(image, rect);
+        }
         exe::graphics_flip_rect(rect[0] as u32, rect[1] as u32, rect[2] as u32, rect[3] as u32);
+        if frame == frames as usize {
+            break;
+        }
+        frame = (start.elapsed().as_millis() as usize / 12).clamp(frame + 1, frames as usize);
     }
     for &s in shades.iter().filter(|&&s| s != 0) {
         exe::crt_free(s);
@@ -2212,6 +2308,7 @@ pub(crate) unsafe extern "C" fn gui_draw_text_box(x1: i32, y1: i32, x2: i32, y2:
     if read_u32(DISPLAY_OFF) != 0 || font == -1 || text == 0 {
         return;
     }
+    let (flags, colour) = if on(Opt::ModernLook) { look_text_box(flags, colour) } else { (flags, colour) };
     let (width, height) = (x2 - x1 + 1, y2 - y1 + 1);
     let list = exe::crt_operator_new(0xe);
     let list = if list != 0 { exe::new_llist(list) } else { 0 };
@@ -2277,6 +2374,7 @@ pub(crate) unsafe extern "C" fn gui_draw_panel(x1: i32, y1: i32, x2: i32, y2: i3
     if flags & 0x1000 != 0 {
         colour = read_back_buffer_pixel(x1, y1) as u32;
     }
+    let (flags, colour) = if on(Opt::ModernLook) { look_panel(flags, colour) } else { (flags, colour) };
     draw_panel_fill(x1, y1, x2, y2, flags, colour);
     draw_panel_outline(x1, y1, x2, y2, flags, colour, extra);
     if flags & 0x1000000 != 0 {
@@ -2421,6 +2519,9 @@ pub(crate) unsafe extern "C" fn circle_plot_points(pixels: usize, dx: i32, dy: i
 /// Original: `gui_draw_circle` (0x5e7840, goldcup.cpp, cdecl).
 pub(crate) unsafe extern "C" fn gui_draw_circle(x1: i32, y1: i32, x2: i32, y2: i32, style: u32, colour: u32) {
     let (left, top, right, bottom) = (x1 + 1, y1 + 1, x2 - 1, y2 - 1);
+    if on(Opt::ModernLook) {
+        return smooth_circle([left, top, right, bottom], style, colour);
+    }
     let filled = style & 4 != 0;
     let rows = bottom.wrapping_sub(top);
     let spans = if filled { exe::crt_operator_new(rows.wrapping_mul(SPAN_SIZE as i32).wrapping_add(0x18) as u32) } else { 0 };
@@ -2810,7 +2911,10 @@ pub(crate) unsafe fn draw_bitmap_glyph(x: i32, y: i32, width: i32, height: i32, 
             match alpha {
                 0xf => write_u16(pixel, colour as u16),
                 0 => {}
-                _ => write_u16(pixel, blend.mix(read_u16(pixel), foreground, alpha)),
+                _ => {
+                    let (under, a) = (cm0102_base::fina::read(pixel), alpha as u32);
+                    cm0102_base::fina::write(pixel, core::array::from_fn(|k| ((foreground[k] as u32 * a + under[k] as u32 * (15 - a)) / 15) as u8));
+                }
             }
             pixel += 2;
         }
@@ -2944,7 +3048,9 @@ pub(crate) unsafe fn draw_engraved_text_line(x: i32, y: i32, font: i16, line: us
 /// gradient (column i of n = x2 − x1 at 100 + (−100 × i) ÷ n % of the colour, `gui_scale_colour`, a vertical line each)
 /// and 8 the same downward (rows).
 pub(crate) unsafe fn draw_panel_fill(x1: i32, y1: i32, x2: i32, y2: i32, flags: u32, colour: u32) {
-    if flags & 2 != 0 {
+    if flags & 2 != 0 && on(Opt::ModernLook) {
+        look_glass([x1, y1, x2 + 1, y2 + 1]); // one pixel more: the cells of a list leave a line between them
+    } else if flags & 2 != 0 {
         let darken: unsafe extern "C" fn(i32, i32, i32, i32) = core::mem::transmute(FN_GUI_DARKEN_RECT);
         darken(x1, y1, x2, y2);
     } else if flags & 0x10 != 0 {
@@ -2957,7 +3063,7 @@ pub(crate) unsafe fn draw_panel_fill(x1: i32, y1: i32, x2: i32, y2: i32, flags: 
         covered!("sbC_2 panel gradient");
         let horizontal = flags & 4 != 0;
         let (first, last) = if horizontal { (x1, x2) } else { (y1, y2) };
-        for k in first..=last {
+        hd::without_gaps(|| for k in first..=last {
             let percent = ((k - first).wrapping_mul(-100) / (last - first)).wrapping_add(100) as u32; // sbC_2: the gradient step
             let shade = gui_scale_colour(colour, percent, 0) as u32;
             if horizontal {
@@ -2965,7 +3071,7 @@ pub(crate) unsafe fn draw_panel_fill(x1: i32, y1: i32, x2: i32, y2: i32, flags: 
             } else {
                 exe::graphics_draw_line(x1, k, x2, k, 2, shade);
             }
-        }
+        });
     }
 }
 
@@ -3003,6 +3109,25 @@ pub(crate) unsafe fn draw_panel_outline(x1: i32, y1: i32, x2: i32, y2: i32, flag
 pub(crate) unsafe fn display_init_failed(full_screen: u32) -> u32 {
     exe::gui_show_message_box(ERROR_TITLE, if full_screen != 0 { FULL_SCREEN_FAILED } else { WINDOWED_FAILED }, 0);
     0
+}
+
+/// The style and place of the window of the windowed mode. Where the frame and the caption do not fit beside the taskbar
+/// (1920 x 1080 on a screen of that size: the buttons at the foot stood behind the taskbar) the window has no frame.
+unsafe fn window_place(width: i32, height: i32, style: u32) -> (u32, [i32; 4]) {
+    // SM_CXFULLSCREEN and SM_CYFULLSCREEN: the room inside a maximised window
+    let (room_x, room_y) = (system_metric(16), system_metric(17));
+    let (screen_x, screen_y) = (read_i32(DESKTOP_WIDTH), read_i32(DESKTOP_HEIGHT));
+    if width <= room_x && height + system_metric(8) <= room_y {
+        let (frame_x, caption, frame_y) = (read_i32(WINDOW_FRAME_X), read_i32(WINDOW_CAPTION_Y), read_i32(WINDOW_FRAME_Y));
+        let (w, h) = (2 * frame_x + width, caption + frame_y + height);
+        return (style, [(screen_x - w) / 2, ((room_y + system_metric(4) - h) / 2).max(0), w, h]);
+    }
+    for frame in [WINDOW_FRAME_X, WINDOW_FRAME_Y, WINDOW_CAPTION_Y] {
+        write_i32(frame, 0); // (the drawing starts at the window's corner)
+    }
+    let free = room_y + system_metric(4); // the screen without the taskbar
+    let y = if height <= free { free - height } else { screen_y - height } / 2;
+    (STYLE_FULL_SCREEN | 0x20000, [((screen_x - width) / 2).max(0), y.max(0), width, height])
 }
 
 /// The first init: the system cursor kept, the game's cursors loaded (resources 0x69 busy, 0x65 normal, 0x67 pointing;
@@ -3054,10 +3179,8 @@ pub(crate) unsafe fn create_main_window(width: i32, height: i32, full_screen: u3
         let w = system_metric(0);
         create_window(0, MAIN_WINDOW_CLASS, title, STYLE_FULL_SCREEN, 0, 0, w, h, 0, 0, instance, 0)
     } else {
-        let (frame_x, caption, frame_y) = (read_i32(WINDOW_FRAME_X), read_i32(WINDOW_CAPTION_Y), read_i32(WINDOW_FRAME_Y));
-        let (w, h) = (2 * frame_x + width, caption + frame_y + height);
-        let (x, y) = ((desktop[2] - 2 * frame_x - width) / 2, (desktop[3] - caption - frame_y - height) / 2);
-        create_window(0, MAIN_WINDOW_CLASS, title, STYLE_NEW_WINDOW, x, y, w, h, 0, 0, instance, 0)
+        let (style, [x, y, w, h]) = window_place(width, height, STYLE_NEW_WINDOW);
+        create_window(0, MAIN_WINDOW_CLASS, title, style, x, y, w, h, 0, 0, instance, 0)
     };
     write_usize(MAIN_WINDOW, window);
     if window == 0 {
@@ -3103,11 +3226,11 @@ pub(crate) unsafe fn reset_main_window(width: i32, height: i32, full_screen: u32
         move_window(read_usize(MAIN_WINDOW), 0, 0, w, h, 0);
     } else {
         covered!("sbC_4 window set again");
-        set_window_long(window, -16, STYLE_WINDOW);
-        let (frame_x, caption, frame_y) = (read_i32(WINDOW_FRAME_X), read_i32(WINDOW_CAPTION_Y), read_i32(WINDOW_FRAME_Y));
-        let (w, h) = (2 * frame_x + width, caption + frame_y + height);
-        let x = (2 * frame_x - width + read_i32(DESKTOP_WIDTH)) / 2;
-        let y = (read_i32(DESKTOP_HEIGHT) - caption - height + frame_y) / 2;
+        write_i32(WINDOW_FRAME_X, system_metric(7));
+        write_i32(WINDOW_FRAME_Y, system_metric(8));
+        write_i32(WINDOW_CAPTION_Y, system_metric(4) + read_i32(WINDOW_FRAME_Y));
+        let (style, [x, y, w, h]) = window_place(width, height, STYLE_WINDOW);
+        set_window_long(window, -16, style);
         move_window(read_usize(MAIN_WINDOW), x, y, w, h, 0);
     }
     show_main_window(5);
@@ -3217,10 +3340,12 @@ pub(crate) unsafe fn draw_panel_bevel(x1: i32, y1: i32, x2: i32, y2: i32, flags:
         }
         let (top, left) = (y1 + thickness - 1 - i, x1 + thickness - 1 - i);
         let (bottom, right) = (y2 - thickness + 1 + i, x2 - thickness + 1 + i);
-        exe::graphics_draw_line(left, top, right, top, 2, light);
-        exe::graphics_draw_line(left, top, left, bottom, 2, light);
-        exe::graphics_draw_line(right, bottom, left + 1, bottom, 2, dark);
-        exe::graphics_draw_line(right, bottom, right, top + 1, 2, dark);
+        hd::without_gaps(|| {
+            exe::graphics_draw_line(left, top, right, top, 2, light);
+            exe::graphics_draw_line(left, top, left, bottom, 2, light);
+            exe::graphics_draw_line(right, bottom, left + 1, bottom, 2, dark);
+            exe::graphics_draw_line(right, bottom, right, top + 1, 2, dark);
+        });
     }
 }
 

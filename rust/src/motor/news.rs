@@ -1020,6 +1020,12 @@ pub(crate) unsafe extern "thiscall" fn newsitem_write_text(news: usize, manager:
     }
     let clear: unsafe extern "thiscall" fn(usize) -> u32 = core::mem::transmute(FN_TEXT_CLEAR); // Text::clear
     clear(out);
+    if crate::tweaks::fornada::e_nossa(news) {
+        return crate::tweaks::fornada::escrever(news, out, body as i32) as u32;
+    }
+    if own_news::is_own(news) {
+        return own_news::write(news, out, body);
+    }
     let cat = exe::newsitem_get_category(news);
     let ty = read_u32(news);
     let three = |f: usize, this: usize| {
@@ -1160,6 +1166,12 @@ pub(crate) unsafe extern "thiscall" fn get_action_button(news: usize, manager: u
         return 0;
     }
     *handler = 0;
+    if crate::tweaks::fornada::e_nossa(news) {
+        return 0; // the intake's story: nobody to reply to
+    }
+    if own_news::is_own(news) {
+        return own_news::button(news).map_or(0, |screen| set_action_button(label, handler, c"Full Report".as_ptr() as usize, screen as u32, 1));
+    }
     let category = || get_category(news) as u8;
     if category() == 6 {
         if let Some(r) = board_button(news, label, handler) {
@@ -1804,7 +1816,7 @@ pub(crate) unsafe fn news_comp_report(news: usize, body: u32, out: usize) -> u32
     NEWS_LAST_PIECE = "comp_report";
     let coach = read_usize(read_usize(0xadadfc).wrapping_add((read_u32(news + 9) as usize).wrapping_mul(4)));
     if coach == 0 {
-        news_error_box(0x61f);
+        // a competition not in the save: an empty headline, no error box (always on)
         return 0;
     }
     covered!("gra_1 comp report");

@@ -1364,7 +1364,30 @@ pub(crate) unsafe extern "thiscall" fn screen_manager_send_network_status_messag
             apply();
         } else {
             send(player, 0xc8c);
+            STALE_CHANNELS.fetch_or(1 << c, core::sync::atomic::Ordering::Relaxed);
         }
+    }
+}
+
+/// The remote channels whose screen is covered by a progress box sent to everybody.
+static STALE_CHANNELS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
+/// Fix (defect of the original): a progress box sent to everybody stops the clients' input until their screen is
+/// drawn again, and only the manager who caused the work got a new screen; another one, in the middle of his own
+/// screen, stayed dimmed for good. Back in the screen loop, those clients get the redraw command.
+unsafe fn redraw_stale_channels(sm: usize) {
+    use screen_history as h;
+    let stale = STALE_CHANNELS.swap(0, core::sync::atomic::Ordering::Relaxed);
+    for c in (0..0x10usize).filter(|c| stale & 1 << c != 0 && read_i16(channel_count_at(sm, *c)) > 0) {
+        let r = scrman_channel_record(sm, c as i16, 0);
+        let player = read_u16(r + h::NETWORK_PLAYER);
+        if player == 0 || read_u32(r + h::DONE) != 0 || read_usize(r + h::CURRENT_NODE) == 0 {
+            continue;
+        }
+        write_u32(sm + h::NET_BUFFER_POS, 0);
+        network_buffer_put_char(sm + h::NET_BUFFER, 9);
+        // a client that is gone is noticed by the next packet of its own
+        exe::network_send_packet(read_usize(sm + h::NETWORK), read_usize(sm + h::NET_BUFFER), read_u32(sm + h::NET_BUFFER_POS), player as u32);
     }
 }
 
@@ -1999,6 +2022,7 @@ pub(crate) unsafe extern "thiscall" fn screen_manager_monitor(sm: usize) -> u32 
     loop {
         code = 0;
         monitor_build_screens(sm);
+        redraw_stale_channels(sm);
         exe::pump_messages();
         match monitor_pick_channel(sm, &mut scan, &mut finished) {
             MonitorPick::Restart => continue,
@@ -2091,6 +2115,8 @@ pub(crate) unsafe extern "thiscall" fn screen_manager_run_network_client(sm: usi
                 break;
             }
             exe::at_946ebb(&mut last_contact);
+        } else {
+            std::thread::sleep(std::time::Duration::from_millis(1)); // nothing came in: no 100% CPU while waiting
         }
         exe::pump_messages();
         let d = screens_current_display(sm);
@@ -2107,8 +2133,15 @@ pub(crate) unsafe extern "thiscall" fn screen_manager_run_network_client(sm: usi
             continue;
         }
         write_u32(CLIENT_KEEPALIVE_ARMED, 0);
-        let click = display_poll_input_raw(d);
+        // (the client runs no input routine: the dashboard tooltip, and the wheel of the coach as a click on Up / More)
+        super::dashboard::tip_moved(d);
+        let click = super::ai_coach::wheel_click(d).unwrap_or_else(|| display_poll_input_raw(d));
         if click as i16 != -1 && click as i16 != previous as i16 {
+            // (Save image saves here, on the computer of the client; the host is not asked)
+            if super::save_image::client_click(d, click) || super::report::client_click(d, click) {
+                previous = click;
+                continue;
+            }
             let hook = menubar_handler_for(sm, d, click);
             if hook != 0 {
                 client_menubar_dialog(sm, hook, click);

@@ -42,6 +42,7 @@ pub const GWL_EXSTYLE: i32 = -20;
 pub const WS_THICKFRAME: u32 = 0x0004_0000;
 pub const WS_MAXIMIZEBOX: u32 = 0x0001_0000;
 pub const SW_MAXIMIZE: i32 = 3;
+pub const SW_RESTORE: i32 = 9;
 pub const SWP_NOSIZE: u32 = 0x0001;
 pub const SWP_NOZORDER: u32 = 0x0004;
 pub const SWP_NOACTIVATE: u32 = 0x0010;
@@ -73,6 +74,7 @@ extern "system" {
 
 #[link(name = "gdi32")]
 extern "system" {
+    pub fn GetDeviceCaps(hdc: HDC, k: i32) -> i32;
     pub fn StretchDIBits(
         hdc: HDC, xd: i32, yd: i32, wd: i32, hd: i32, xs: i32, ys: i32, ws: i32, hs: i32,
         bits: *const c_void, info: *const BITMAPINFOHEADER, uso: u32, rop: u32,
@@ -89,6 +91,7 @@ extern "system" {
     pub fn LoadLibraryA(nome: *const u8) -> *mut c_void;
     pub fn GetProcAddress(modulo: *mut c_void, nome: *const u8) -> *mut c_void;
     pub fn VirtualProtect(end: *mut c_void, tam: usize, nova: u32, antiga: *mut u32) -> i32;
+    pub fn VirtualFree(end: *mut c_void, tam: usize, tipo: u32) -> i32;
     pub fn VirtualAlloc(end: *mut c_void, tam: usize, tipo: u32, protecao: u32) -> *mut c_void;
     pub fn FlushInstructionCache(processo: *mut c_void, end: *const c_void, tam: usize) -> i32;
     pub fn GetCurrentProcess() -> *mut c_void;

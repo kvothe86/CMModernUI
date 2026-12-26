@@ -111,13 +111,14 @@ pub(crate) unsafe extern "C" fn gui_add_menu_buttons(x1: i32, y1: i32, x2: i32, 
             right_x = width + left_x - 1;
         }
         let colour = read_u16(rec + gui_blocks_button::COLOUR);
-        let flags = if marks & 1u64.wrapping_shl(k as u32) != 0 {
+        let marked = marks & 1u64.wrapping_shl(k as u32) != 0;
+        let flags = if marked {
             colour_word = if colour != 0 { gui_blocks_low_word(selected, colour) } else { gui_blocks_low_word(colour_word, read_u16(G_GUI_COLOUR_YELLOW)) };
             0x822
         } else {
             colour_word = if colour != 0 { gui_blocks_low_word(selected, colour) } else { gui_blocks_low_word(colour_word, read_u16(G_GUI_COLOUR_PALE_GREY)) };
             0x22
-        };
+        } | if on(Opt::ModernLook) { LINED } else { 0 };
         let font_word = read_u16(rec + gui_blocks_button::FONT);
         let font_value = if font_word == 0xffff { font } else { gui_blocks_low_word(selected, font_word) };
         let blue = read_u16(G_GUI_COLOUR_DARK_BLUE);

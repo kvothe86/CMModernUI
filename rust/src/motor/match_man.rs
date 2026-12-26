@@ -1405,6 +1405,7 @@ pub(crate) unsafe fn show_error_at(file: usize, row: u32) {
 /// Original: `select_automatically` (0x6dbc50, match_man.cpp (~7.7 KB), thiscall, ret 8).
 pub(crate) unsafe extern "thiscall" fn select_automatically(t: usize, other: usize, mode: u32) -> i8 {
     let t = MatchManager(t);
+    crate::tweaks::elenco::limpar_clube(read_usize(t.addr() + match_manager::CLUB), "before the team selection");
     let mut quadro = [0u8; 0x750];
     let f = quadro.as_mut_ptr() as usize;
     let _b = |o: usize| (f + o) as *mut u8;
@@ -1879,7 +1880,7 @@ pub(crate) unsafe extern "thiscall" fn select_automatically(t: usize, other: usi
         for i in 0..(n - 1) as usize {
             for j in i + 1..n as usize {
                 let a = rd(0x14c + 4 * i);
-                if a != 0 && a == rd(0x14c + 4 * j) {
+                if a != 0 && a == rd(0x14c + 4 * j) && !on(Opt::NoSquadErrorBoxes) {
                     show_error_at(0xa15da4, 0x4c9);
                 }
             }
@@ -2310,7 +2311,7 @@ pub(crate) unsafe fn substitute_with(c: MatchManager, goalkeeper: u8, call: &mut
         }
         let cod = if read_i8(sai + match_player::INJURY_MINUTE) > -1 { 0x20d7 } else { 0x1f5b };
         let a = [cod, m.addr() as u32, read_i8(entra + match_player::COMMENTARY_ID) as u8 as u32, read_i8(entra + match_player::SIDE) as u8 as u32, read_i8(sai + match_player::COMMENTARY_ID) as u8 as u32];
-        NEXT_SIXTH_ARG.store(read_i8(sai + match_player::SIDE) as u8 as u32, std::sync::atomic::Ordering::Relaxed);
+        NEXT_SIXTH_ARG.set(read_i8(sai + match_player::SIDE) as u8 as u32);
         call(FN_MATCH_EVENTS_ADD_EVENT, commentator, a);
     }
     // o capitao
@@ -2330,8 +2331,11 @@ pub(crate) unsafe fn substitute_with(c: MatchManager, goalkeeper: u8, call: &mut
     call(FN_MATCH_MAN_REASSIGN_POSITIONS, c.addr(), [0, 0, 0, 0, 0]);
 }
 
-/// O 6o argumento da proxima narracao (o lado de quem sai em 0x20d7/0x1f5b; -1 nas outras).
-pub(crate) static NEXT_SIXTH_ARG: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(u32::MAX);
+thread_local! {
+    /// The 6th argument of the next commentary line (the side of who goes off, in 0x20d7/0x1f5b; -1 in the others).
+    /// Of each thread: two matches played at once may make a change at the same moment.
+    pub(crate) static NEXT_SIXTH_ARG: core::cell::Cell<u32> = const { core::cell::Cell::new(u32::MAX) };
+}
 
 /// Makes the AI substitutions for a side (choosing who comes on and off, reassigning positions, commentary, new
 /// captain); thin wrapper over substitute_with with the real calls.
@@ -2352,7 +2356,7 @@ pub(crate) unsafe extern "thiscall" fn substitute(c: usize, goalkeeper: u32) {
                 f(this);
             }
             _ => {
-                let sexto = NEXT_SIXTH_ARG.swap(u32::MAX, std::sync::atomic::Ordering::Relaxed);
+                let sexto = NEXT_SIXTH_ARG.replace(u32::MAX);
                 add_match_event(this, [a[0], a[1], a[2], a[3], a[4], sexto, 0]);
             }
         }
@@ -2494,7 +2498,9 @@ pub(crate) unsafe extern "thiscall" fn best_in_list(this: usize, list: *const us
         let mut v = exe::match_man_get_captain_score(p, 0, this.club()) as i32;
         let x = this.manager_sheet();
         if !x.is_null() && ((exe::non_player_attribute_rating(x, (x.judgement() as u8 as u32) as i8) as i8) as i32) < read_i32(p.addr()) % 20 {
-            let m = (x.addr() as i32) % 20;
+            // correction: the number of the staff member; the original takes the address of the record, so the same
+            // career went another way every time the game was started
+            let m = read_i32(x.addr()) % 20;
             v = ftol((read_f64(rdata::F64_1_1) - m as f64 * read_f64(rdata::F64_0_01)) * v as i16 as f64);
         }
         if melhor == 0 || v as i16 > nota {

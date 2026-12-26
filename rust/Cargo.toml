@@ -12,6 +12,8 @@ path = "src/lib.rs"
 
 [dependencies]
 cm0102-base = { path = "../cm0102-base" }
+# packed network games (src/net_play.rs)
+zstd = { version = "0.13", default-features = false }
 
 [features]
 # the test coverage markers (`covered!`, motor/macros.rs); off: --no-default-features

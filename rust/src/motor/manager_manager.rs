@@ -1070,6 +1070,16 @@ pub(crate) unsafe fn is_staff_suitable(this: usize, p: usize, club: Club, minimu
     exe::manager_manager_is_staff_suitable_for_job(this, p, club, minimum)
 }
 
+/// `is_staff_suitable` for a vacancy; with the option the results of a human manager count first.
+unsafe fn vacancy_suits(this: usize, p: usize, club: Club, minimum: f64) -> u8 {
+    if on(Opt::ManagerOffers) {
+        if let Some(r) = crate::tweaks::ofertas::adequado(p, club.addr()) {
+            return r;
+        }
+    }
+    is_staff_suitable(this, p, club, minimum)
+}
+
 /// Calls `contract_record` on G_CONTRACT_MANAGER (FN_CONTRACT_MANAGER_GET_LOAN_CONTRACT): the person's contract record or 0.
 pub(crate) unsafe fn loan_contract_of(p: usize) -> usize {
     exe::contract_manager_get_loan_contract(read_usize(G_CONTRACT_MANAGER), p)
@@ -1208,7 +1218,7 @@ pub(crate) unsafe extern "thiscall" fn add_job_vacancy(this: usize, club: usize,
             {
                 break 'c false;
             }
-            if is_staff_suitable(this, p, club, 3.5) == 0 {
+            if vacancy_suits(this, p, club, 3.5) == 0 {
                 break 'c false;
             }
             if read_usize(p + staff::PLAYER) != 0 && read_usize(p + staff::CLUB_JOB) != 0 && matches!(read_u8(p + staff::JOB_FOR_CLUB), 0xb | 0xc | 0xd | 0xf) {
@@ -1223,7 +1233,11 @@ pub(crate) unsafe extern "thiscall" fn add_job_vacancy(this: usize, club: usize,
             true
         };
         if ok {
-            let s = score_candidate(this, p, club);
+            let mut s = score_candidate(this, p, club);
+            use crate::tweaks::ofertas;
+            if on(Opt::ManagerOffers) && s > -10000 && ofertas::humano(p) && !ofertas::selecao(club.addr()) {
+                s += ofertas::merito(this, p);
+            }
             if s > best {
                 covered!("cqc_9 better candidate");
                 v.d(6, k); // cqc9: o candidato escolhido
@@ -1317,7 +1331,7 @@ pub(crate) unsafe extern "thiscall" fn add_job_vacancy(this: usize, club: usize,
             let p = manager_manager_staff_by_index(r);
             // simplification: the state read is that of counter `k`, not that of the drawn person, as in the original
             if read_usize(p + staff::NON_PLAYER) != 0 && left != p && staff_state_byte_b(k) & 0x30 == 0
-                && is_staff_suitable(this, p, club, f64::from_bits(0x4009_3333_3333_3333)) != 0
+                && vacancy_suits(this, p, club, f64::from_bits(0x4009_3333_3333_3333)) != 0
                 && (read_i32(p) < read_i32(G_STAFF_COUNT) - 0x10 || read_u8(p + staff::CLASSIFICATION) != 0)
             {
                 if exe::date_days_since(G_CURRENT_DATE, read_usize(p + staff::DATE_JOINED_CLUB) as u32, read_usize(p + staff::DATE_JOINED_CLUB_LEAP_YEAR) as u32) >= 0x96 && is_vacancy_candidate(this, p) == 0 {
@@ -1763,7 +1777,9 @@ pub(crate) unsafe extern "thiscall" fn check_board_transfer_veto(this: usize, j:
             }
             if semeou {
                 let mut t = 0i32;
-                exe::crt_srand(exe::at_946ebb(&mut t) as u32);
+                // (a test run has a fixed clock: the standalone exe takes no detour of time())
+                let now = if crate::simulation::target_date().is_some() { crate::simulation::FIXED_CLOCK } else { exe::at_946ebb(&mut t) as u32 };
+                exe::crt_srand(now);
             }
         }
     }
@@ -5141,7 +5157,7 @@ pub(crate) unsafe extern "thiscall" fn score_staff_for_job(_this: usize, staff: 
                         }
                     }
                 }
-                if age > 0x3b {
+                if age > 0x3b && !on(Opt::JobsAbroad) {
                     v = if exe::database_is_national_team(club) != 0 && rep > 0x1b58 {
                         mul(v, rdata::F64_0_875)
                     } else if rep > 0x1c52 {
@@ -5152,7 +5168,7 @@ pub(crate) unsafe extern "thiscall" fn score_staff_for_job(_this: usize, staff: 
                 } else if age < 0x26 && npr.world_reputation() < 0x109a {
                     v = ftol((age as i32 as f64 * read_f64(rdata::F64_0_05) - read_f64(rdata::F64_0_95)) * v as f64);
                 }
-                if age < 0x2d && rep < 0x1b58 {
+                if age < 0x2d && rep < 0x1b58 && !on(Opt::JobsAbroad) {
                     covered!("sma_1 young manager potential");
                     let gap = (read_i16(np + n::POTENTIAL_ABILITY) as i32 - npr.current_ability() as i32).min(50);
                     let patience = if vnp != 0 { read_i8(vnp + n::PATIENCE) as i32 } else { 10 };
@@ -5297,7 +5313,7 @@ pub(crate) unsafe extern "thiscall" fn score_staff_for_job(_this: usize, staff: 
     } else if foreign() && job != 9 {
         v = ftol((npr.world_reputation() as i32 as f64 * read_f64(rdata::F64_5ENEG_05) + read_f64(rdata::F64_0_5)) * v as f64);
     }
-    if !cn.is_null() {
+    if !cn.is_null() && !on(Opt::JobsAbroad) {
         let fl = exe::playerstats_get_language_fluency(read_usize(G_PLAYER_STATS), p, club, cn.first_language() as u8 as u32, 1) as i8;
         v = ftol((fl as i32 as f64 * read_f64(rdata::F64_0_05) + read_f64(rdata::F64_0_5)) * v as f64); // sma1: the language factor
     }
@@ -5306,6 +5322,7 @@ pub(crate) unsafe extern "thiscall" fn score_staff_for_job(_this: usize, staff: 
     }
     let club_dev = || if cn.is_null() { None } else { Some(cn.state_of_development() as i8) };
     match Nation(nation).state_of_development() as i8 {
+        _ if on(Opt::JobsAbroad) => v,
         1 => v,
         2 => if club_dev() == Some(1) { mul(v, rdata::F64_0_75) } else { v },
         3 => if matches!(club_dev(), Some(1) | Some(2)) { mul(v, rdata::F64_0_25) } else { v },

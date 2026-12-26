@@ -157,7 +157,8 @@ pub(crate) unsafe extern "thiscall" fn set_squad_number(_this: usize, p: usize, 
         return;
     }
     let n = n as u8 as i8;
-    if !(-50..=50).contains(&n) {
+    let last = 50;
+    if !(-last..=last).contains(&n) {
         show_error_at(0xa82b88, 0x332);
         return;
     }
@@ -781,7 +782,8 @@ pub(crate) unsafe extern "thiscall" fn send_euro_registration_news(_this: usize,
     if count == 25 && step != 3 {
         return;
     }
-    let places = if step == 3 { (count as i32 + 2).min(25) as i8 } else { 25 };
+    let full = if on(Opt::EuroSquad30) { 30 } else { 25 };
+    let places = if step == 3 && count as i32 + 2 <= 25 { (count as i32 + 2) as i8 } else { full };
     covered!("cx15_6 euro registration news");
     let comp = if comp_id == read_u32(KEY_CLUB_COMP_INTER_TOTO_CUP) { read_u32(KEY_CLUB_COMP_UEFA_CUP) } else { comp_id };
     let mut n = [0u8; 0xe0];

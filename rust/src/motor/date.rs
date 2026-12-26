@@ -63,8 +63,10 @@ pub(crate) unsafe extern "thiscall" fn date_sub_weeks(this: *const GameDate, out
         year = year.wrapping_sub(1);
         day = day.wrapping_add(if crate::date::is_leap_year(year) != 0 { 366 } else { 365 });
     }
-    *result = GameDate { day, year, is_leap_year: crate::date::is_leap_year(year) };
-    *out = *result;
+    // (not read back from the static: matches played at once share it)
+    let date = GameDate { day, year, is_leap_year: crate::date::is_leap_year(year) };
+    *result = date;
+    *out = date;
     out
 }
 
@@ -100,9 +102,10 @@ pub(crate) unsafe extern "thiscall" fn date_get_difference(this: *const GameDate
         let length = if crate::date::is_leap_year(date.year) != 0 { 366 } else { 365 };
         (date.day.wrapping_sub(other.day).wrapping_add(length), date.year.wrapping_sub(other.year).wrapping_sub(1)) // sx09_1: a year less
     };
-    (*result).day = days;
-    (*result).year = years;
-    *out = *result;
+    // (not read back from the static: matches played at once share it; its leap flag never changes)
+    let gap = GameDate { day: days, year: years, is_leap_year: (*result).is_leap_year };
+    *result = gap;
+    *out = gap;
     out
 }
 

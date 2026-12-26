@@ -151,6 +151,25 @@ pub(crate) unsafe fn zipdir_c_strcat(target: *mut u8, source: *const u8) {
     zipdir_c_strcpy(target.add(n), source);
 }
 
+/// The open type 3 item `z`, being written, is done and the item `name` starts right after it, as closing the container
+/// and opening it again would do. False: the name is there already, or there is no room for it (`zopen` refuses the same).
+unsafe fn next_item(z: usize, name: usize) -> bool {
+    let at = |k: i32| z + 0x25 + 0x10c * k as usize;
+    let text = |p: usize| core::ffi::CStr::from_ptr(p as *const core::ffi::c_char).to_bytes_with_nul();
+    let (last, count) = (zf_read_i32(z, 0xc), zf_read_i32(z, 0x21));
+    let Some(start) = read_u32(at(last)).checked_add(read_u32(at(last) + 4)) else { return false };
+    if count >= 0x3e7 || (0..count).any(|k| text(at(k) + 8) == text(name)) {
+        return false;
+    }
+    zf_write_i32(z, 8, 0);
+    zf_write_i32(z, 0xc, count);
+    zf_write_i32(z, 0x21, count + 1);
+    write_u32(at(count), start);
+    write_u32(at(count) + 4, 0);
+    zipdir_c_strcpy((at(count) + 8) as *mut u8, name as *const u8);
+    true
+}
+
 /// Turns each folder file matching the pattern (FindFirstFile) into a container item: zopen for writing, fread/zwrite
 /// in 0x30d40-byte blocks, zclose.
 ///
@@ -160,6 +179,8 @@ pub(crate) unsafe fn zipdir_c_strcat(target: *mut u8, source: *const u8) {
 /// (`exe::crt_fread`) in blocks of 0x30d40 into the item's read buffer (`zfile::READ_BUFFER`) + `zwrite`
 /// (`exe::zwrite`) + `zclose` (`exe::zclose`). 1 at the end; 0 if nothing matches. A file that does not open or an item
 /// refused: the error box (zipdir.cpp 797 / 805) and 0, without closing the search (as the original).
+/// Speed: a type 3 container (a save) stays open for all the files (`next_item`); the original opened it, read its index,
+/// wrote it back and closed it for every one of the 200, with a virus scanner looking at the whole save each time.
 /// Original: `zadd_matching_files` (0x933610, zipdir.cpp, cdecl).
 pub(crate) unsafe extern "C" fn zadd_matching_files(path: usize, folder: usize, default: usize, a4: u32, kind: u32) -> u32 {
     covered!("save pack");
@@ -171,14 +192,20 @@ pub(crate) unsafe extern "C" fn zadd_matching_files(path: usize, folder: usize, 
     if exe::file_find_first(search.as_mut_ptr() as usize, found_p, 0) != 0 {
         return 0;
     }
+    let mut z = 0usize;
     loop {
         exe::crt_makepath(search.as_mut_ptr(), 0, folder, found_p + file_find_state::FILE_NAME, 0);
         let f = exe::crt_fopen(search.as_mut_ptr() as usize, 0x98f928);
         if f == 0 {
+            exe::zclose(&mut z);
             show_error_at(0xad6ab0, 0x31d);
             return 0;
         }
-        let mut z = exe::zopen(path, found_p + file_find_state::FILE_NAME, 1, a4, kind);
+        if z == 0 {
+            z = exe::zopen(path, found_p + file_find_state::FILE_NAME, 1, a4, kind);
+        } else if !next_item(z, found_p + file_find_state::FILE_NAME) {
+            exe::zclose(&mut z);
+        }
         if z == 0 {
             show_error_at(0xad6ab0, 0x325);
             exe::crt_fclose(f);
@@ -190,11 +217,15 @@ pub(crate) unsafe extern "C" fn zadd_matching_files(path: usize, folder: usize, 
             n = exe::crt_fread(z + zfile::READ_BUFFER, 1, 0x30d40, f) as i32;
         }
         exe::crt_fclose(f);
-        exe::zclose(&mut z);
+        // (an empty file leaves no item: `zclose` does not write the index then)
+        if zf_read_i32(z, 0x19) != 3 || zf_read_i32(z, 0x29 + 0x10c * zf_read_i32(z, 0xc) as usize) == 0 {
+            exe::zclose(&mut z);
+        }
         if exe::file_find_next((found_p) as *mut u8) != 0 {
             break;
         }
     }
+    exe::zclose(&mut z);
     exe::file_find_close(found_p);
     1
 }
@@ -218,6 +249,7 @@ pub(crate) unsafe extern "C" fn zadd_matching_files(path: usize, folder: usize, 
 /// Original: `zextract_matching_files` (0x933320, zipdir.cpp, cdecl).
 pub(crate) unsafe extern "C" fn zextract_matching_files(path: usize, folder: usize, default: usize) -> u32 {
     covered!("save unpack");
+    crate::history_files::close_all();
     let mut z = 0usize;
     let mut reply = 0u32;
     let error = |nomes: usize, z: &mut usize| {
@@ -486,6 +518,9 @@ pub(crate) unsafe extern "C" fn zipdir_zwrite(buf: *const u8, size: i32, how_man
 // simplification: writes to the file (buffer and fwrite) and changes the index; does not run twice. The save proof
 // compares the type-4 .qst saved with and without the batch.
 
+/// An item did not reach the disk whole since `save_game_data` began.
+pub(crate) static ZIP_WRITE_FAILED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
 /// Closes a container item: when writing, flushes the buffer, closes the pending RLE run and rewrites header and index
 /// at the start; closes the file and frees the item.
 ///
@@ -524,7 +559,10 @@ pub(crate) unsafe extern "C" fn zclose(zz: *mut usize) {
         exe::crt_fseek(f(), 0, (0) as u32);
         exe::crt_fwrite(z + zfile::HEADER, 0x416ec, (1) as u32, f());
     }
-    exe::crt_fclose(f());
+    let failed = zf_read_i32(z, 4) == 1 && read_u32(f() + 0xc) & 0x20 != 0;
+    if exe::crt_fclose(f()) != 0 && zf_read_i32(z, 4) == 1 || failed {
+        ZIP_WRITE_FAILED.store(true, core::sync::atomic::Ordering::Relaxed);
+    }
     zf_write_i32(z, 0, 0);
     exe::crt_operator_delete(z);
     *zz = 0;

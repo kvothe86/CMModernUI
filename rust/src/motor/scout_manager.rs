@@ -333,9 +333,7 @@ pub(crate) unsafe fn select_squads_for_fixtures(this: usize, l: Llist) {
         covered!("cqc_12 calls up");
         exe::nationalteams_select_squads_for_fixture(this, p); // cqc12: the call-ups for the match
         let comp = read_usize(p + fixture::COMPETITION);
-        let final_ = comp != 0
-            && [KEY_CLUB_COMP_FIFA_WORLD_CUP, KEY_CLUB_COMP_FOOTBALL_TOURNAMENT_OF_THE_OLYMPIC_GAMES, KEY_CLUB_COMP_EUROPEAN_FOOTBALL_CHAMPIONSHIP, KEY_CLUB_COMP_COPA_AMERICA, KEY_CLUB_COMP_AFRICAN_CUP_OF_NATIONS, KEY_CLUB_COMP_ASIAN_CUP, KEY_CLUB_COMP_OCEANIA_NATIONS_CUP, KEY_CLUB_COMP_FOOTBALL_TOURNAMENT_OF_THE_ASIAN_GAMES, KEY_CLUB_COMP_CONFEDERATIONS_CUP]
-                .iter().any(|&k| read_usize(comp) == read_usize(k));
+        let final_ = comp != 0 && is_major_finals(read_u32(comp));
         if !final_ && exe::club_is_national_team(read_usize(p + fixture::HOME_CLUB)) == 0 && *((p + fixture::HOME_SIDE_MARK) as *const u8) != 0 {
             exe::nationalteams_record_club_call_ups(this, read_usize(p + fixture::HOME_CLUB), 0, p);
             exe::nationalteams_record_club_call_ups(this, read_usize(p + fixture::AWAY_CLUB), 0, p);

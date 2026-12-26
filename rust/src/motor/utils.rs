@@ -10,6 +10,7 @@ use super::*;
 /// Original: `utils_clear_temp_folder` (0x90cd50, utils.cpp, cdecl).
 pub(crate) unsafe extern "C" fn utils_clear_temp_folder(default: usize) {
     covered!("save clear temporaries");
+    crate::history_files::close_all();
     let global = 0xde279c as *mut u8;
     *global = 0;
     let variavel = exe::utils_get_folder_for_key(0x987da0);

@@ -861,7 +861,37 @@ pub(crate) unsafe extern "thiscall" fn reset_human_record(this: usize, manager: 
     write_u32(record + human_manager_record::NICKNAMES, 0);
     write_u32(record + human_manager_record::NICKNAME_CAPACITY, 0);
     write_u32(record + human_manager_record::NICKNAME_COUNT, 0);
+    let sheet = Staff(m).non_player();
+    if (on(Opt::ManagerSkillGrows)) && !sheet.is_null() {
+        write_u16(sheet.addr() + non_player::CURRENT_ABILITY, 1);
+        write_u16(sheet.addr() + non_player::POTENTIAL_ABILITY, 200);
+    }
     1
+}
+
+/// By the option, once per match started in the first slice of a day: the ability of each human manager (the last 16
+/// people) moves one step towards the average of his reputations on the scale of 1 to 200, never past his potential.
+pub(crate) unsafe fn grow_human_managers() {
+    if !(on(Opt::ManagerSkillGrows)) || read_u8(G_CURRENT_DAY_SLICE) != 0 {
+        return;
+    }
+    for n in 0..0x10 {
+        let sheet = staff_at(read_i32(G_STAFF_COUNT) as isize - n - 1).non_player();
+        if sheet.is_null() {
+            continue;
+        }
+        let at = |field: usize| read_u16(sheet.addr() + field);
+        let sum = at(non_player::HOME_REPUTATION).wrapping_add(at(non_player::CURRENT_REPUTATION)).wrapping_add(at(non_player::WORLD_REPUTATION));
+        let ability = at(non_player::CURRENT_ABILITY);
+        let next = match ((sum as u32 + 0x60) >> 7).cmp(&(ability as u32)) {
+            core::cmp::Ordering::Equal => continue,
+            core::cmp::Ordering::Greater => ability + 1,
+            core::cmp::Ordering::Less => ability - 1,
+        };
+        if next < at(non_player::POTENTIAL_ABILITY) {
+            write_u16(sheet.addr() + non_player::CURRENT_ABILITY, next);
+        }
+    }
 }
 
 /// Comparer for `reset_human_record`: the whole record (0xa6ef bytes) and the two counts (+8, +0xc), side by side. With

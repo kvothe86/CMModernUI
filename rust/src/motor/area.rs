@@ -339,6 +339,7 @@ pub(crate) unsafe extern "thiscall" fn draw(area: usize, redraw: u32) {
     } else {
         covered!("screens draw the area");
     }
+    hover::hover_before([read_i32_at(area, 0), read_i32_at(area, 4), read_i32_at(area, 8), read_i32_at(area, 0xc)]);
     let image = (area + area_fields::SAVED_IMAGE) as *mut usize;
     if redraw != 0 && *image != 0 {
         exe::gui_free_image(*image);
@@ -349,8 +350,12 @@ pub(crate) unsafe extern "thiscall" fn draw(area: usize, redraw: u32) {
     }
     // simplification: the original pushes edx with the colour in dx and, on top, leftovers from earlier calls
     // (unpredictable); the color is u16 for the panel, here zero-extended
-    let colour = read_u16(area + area_fields::COLOUR) as u32;
-    exe::gui_draw_panel(read_i32_at(area, 0), read_i32_at(area, 4), read_i32_at(area, 8), read_i32_at(area, 0xc), read_u32(area + area_fields::FLAGS), colour, 0);
+    let colour = if on(Opt::ModernLook) && read_i16(area + area_fields::OWNER_ITEM) != -1 { look_menu_frame() } else { read_u16(area + area_fields::COLOUR) } as u32;
+    let rect = [read_i32_at(area, 0), read_i32_at(area, 4), read_i32_at(area, 8), read_i32_at(area, 0xc)];
+    if !on(Opt::ModernLook) || !look_header(rect, read_u32(area + area_fields::FLAGS), colour as u16) {
+        exe::gui_draw_panel(rect[0], rect[1], rect[2], rect[3], read_u32(area + area_fields::FLAGS), colour, 0);
+    }
+    look::stripe_rows(area);
     if read_u32(area + area_fields::FLAGS) & area_fields_flags::GRID_ONLY != 0 {
         let mut k: i16 = 1;
         while read_u8(area + area_fields::ROW_COUNT) > 1 && k < read_u8(area + area_fields::ROW_COUNT) as i16 {
@@ -411,6 +416,7 @@ pub(crate) unsafe fn position_area_item(area: usize, item: usize, d: i32) {
     write_i32_at(item, 0x18, x2);
     write_i32_at(item, 0x14, y1);
     write_i32_at(item, 0x1c, y2);
+    look_bottom_buttons(area, item);
 }
 
 // simplification: desenhar guarda e libera imagens (aloca) e escurece o fundo (desenhar duas vezes escurece

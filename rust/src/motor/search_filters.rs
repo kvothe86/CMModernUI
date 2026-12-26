@@ -800,6 +800,7 @@ pub(crate) unsafe fn search_ranges_match(this: usize, minimums: usize, count: us
             continue;
         }
         let Some(v) = value(a) else { return false };
+        let hi = if on(Opt::AttributesOver20) && hi >= SEARCH_ATTRIBUTE_TOP as i8 { i8::MAX } else { hi };
         if (lo..=hi).contains(&v) {
             hits = hits.wrapping_add(1);
             if hits.wrapping_sub(1) as i32 == read_i8(this + needed) as i32 - 1 {

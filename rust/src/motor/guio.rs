@@ -242,7 +242,7 @@ pub(crate) unsafe extern "thiscall" fn guio_init(item: usize, areas: usize, item
     use guio_area_fields as af;
     use guio_fields as g;
     use guio_more as m;
-    let (mut x1, mut y1, mut x2, mut y2, mut column, mut row) = (x1, y1, x2, y2, column, row);
+    let (mut x1, mut y1, mut x2, mut y2, mut column, mut row, mut font) = (x1, y1, x2, y2, column, row, font);
     write_usize(item + m::AREAS, areas);
     write_usize(item + m::ITEMS, items);
     write_u32(item + m::ODD_ROW, 0);
@@ -268,7 +268,12 @@ pub(crate) unsafe extern "thiscall" fn guio_init(item: usize, areas: usize, item
         covered!("tel38_7 area item");
         let ar = guio_area_of(item, a);
         format(item + d::TEXT, GUIO_INDENT_FORMAT, if text == 0 { STR_EMPTY } else { text });
-        let width = (exe::font_text_width(font as usize, (item + d::TEXT) as *const u8) + 0xf).max(0x7d);
+        // (the look on the large screen: a menu's rows in font 3, with more air)
+        let roomy = on(Opt::ModernLook) && display_coords_scaled();
+        if roomy {
+            font = font.max(3);
+        }
+        let width = (exe::font_text_width(font as usize, (item + d::TEXT) as *const u8) + if roomy && on(Opt::CalmLook) { 0x20 } else { 0xf }).max(0x7d);
         if width > read_i32(ar + af::X2) {
             write_i32(ar + af::X2, width);
         }
@@ -294,7 +299,7 @@ pub(crate) unsafe extern "thiscall" fn guio_init(item: usize, areas: usize, item
         }
         let added = read_u8(ar + af::ROWS_ADDED);
         let height = exe::font_get_height(font as i32);
-        write_i32(ar + af::Y2, height + read_i32(ar + af::Y2) + 6);
+        write_i32(ar + af::Y2, height + read_i32(ar + af::Y2) + if roomy { 10 } else { 6 });
         if added & 1 != 0 { // tel38_7: the odd rows
             write_u32(item + m::ODD_ROW, 1);
         }
@@ -338,6 +343,7 @@ pub(crate) unsafe extern "thiscall" fn guio_init(item: usize, areas: usize, item
     if entry && flags & 0x10 != 0 {
         write_i32(item + d::CURSOR, c_string_len(item + d::TEXT) as i32);
     }
+    crests::dress_widget(item);
 }
 
 /// Comparer for `guio_init`: side by side over the widget and, for an area item, its area.
@@ -383,6 +389,7 @@ pub(crate) unsafe extern "thiscall" fn guio_draw(item: usize, refresh: u32) {
     use display_item as d;
     use guio_fields as g;
     use guio_more as m;
+    hover::hover_before_item(item);
     if read_u32(item + m::ODD_ROW) != 0 {
         write_u32(item + m::ODD_ROW, 0); // tel38_7: the darkening only once
         write_u16(item + g::COLOUR, exe::gui_scale_colour(read_u16(item + g::COLOUR) as u32, 0x6e, 0)); // tel38_7: an odd row darkened
@@ -391,7 +398,8 @@ pub(crate) unsafe extern "thiscall" fn guio_draw(item: usize, refresh: u32) {
         exe::gui_free_image(read_usize(item + d::BACK_IMAGE));
         write_usize(item + d::BACK_IMAGE, 0);
     }
-    if read_u8(item + d::STYLE) & 0x10 == 0 && read_usize(item + d::BACK_IMAGE) == 0 {
+    let look = on(Opt::ModernLook);
+    if (read_u8(item + d::STYLE) & 0x10 == 0 || look && look_keeps_back(item)) && read_usize(item + d::BACK_IMAGE) == 0 {
         let image = exe::gui_save_screen_image(read_i32(item + d::X1), read_i32(item + d::Y1), read_i32(item + d::X2), read_i32(item + d::Y2), 0usize);
         write_usize(item + d::BACK_IMAGE, image);
     }
@@ -427,8 +435,21 @@ pub(crate) unsafe extern "thiscall" fn guio_draw(item: usize, refresh: u32) {
         }
     }
     let (dx, dy) = if style & 0x40 != 0 { (2, 2) } else { (0, 0) };
-    exe::gui_draw_panel(read_i32(item + d::X1), read_i32(item + d::Y1), read_i32(item + d::X2), read_i32(item + d::Y2), style, colour as u32,
-        read_u16(item + g::TEXT_COLOUR) as u32);
+    let looked = look && look_widget(item, style, colour);
+    if !looked {
+        // (an attribute's level stands in the high bits, and an odd one has the bit of a menu's separator line)
+        let style = if style & LINED != 0 { style & 0x00ff_ffff } else { style };
+        exe::gui_draw_panel(read_i32(item + d::X1), read_i32(item + d::Y1), read_i32(item + d::X2), read_i32(item + d::Y2), style, colour as u32,
+            read_u16(item + g::TEXT_COLOUR) as u32);
+    }
+    if look && style & 0xff00_0000 == LINED {
+        line_round(item);
+    }
+    if picture_of_widget(item) {
+        return;
+    }
+    let bar = on(Opt::AttributeBars) && bar_of_widget(item);
+    let text_colour = if bar { pack_pixel(0xff, 0xff, 0xff, SCREEN_PIXEL_FORMAT) } else if look { look_text(item) } else { read_u16(item + g::TEXT_COLOUR) };
     let flags = read_u32(item + d::FLAGS);
     let popup = read_i16(item + m::POPUP_AREA);
     if popup != -1 && flags & 0x80 == 0 {
@@ -448,6 +469,9 @@ pub(crate) unsafe extern "thiscall" fn guio_draw(item: usize, refresh: u32) {
             guio_popup_arrow(item, GLYPH_POPUP_RIGHT, false, dx, dy, arrow);
         }
     }
+    if popup == -1 && super::dashboard::dashboard_arrow(item) {
+        guio_popup_arrow(item, GLYPH_POPUP_BELOW, false, dx, dy, guio_arrow_colour(item));
+    }
     if flags & 0x2000 != 0 {
         let h = read_u8(GLYPH_FLAG_2000 + 1) as i32;
         guio_glyph(read_i32(item + d::X1) + dx + 4, guio_centre(read_i32(item + d::Y1), read_i32(item + d::Y2), h) + dy, guio_arrow_colour(item),
@@ -463,7 +487,7 @@ pub(crate) unsafe extern "thiscall" fn guio_draw(item: usize, refresh: u32) {
         guio_mark(item, 0x2d, GLYPH_FLAG_40000, read_u16(G_GUI_COLOUR_RED) as u32, dx, dy);
     }
     let flags = read_u32(item + d::FLAGS);
-    if flags & 0x400 != 0 {
+    if flags & 0x400 != 0 || look && menu_button(item, text_colour) {
         return;
     }
     let mut cut = None;
@@ -477,8 +501,30 @@ pub(crate) unsafe extern "thiscall" fn guio_draw(item: usize, refresh: u32) {
             cut = Some(k);
         }
     }
-    guio_text_box(read_i32(item + d::X1) + dx, read_i32(item + d::Y1) + dy, read_i32(item + d::X2) + dx, read_i32(item + d::Y2) + dy,
-        read_u32(item + m::FIELD_10), read_u16(item + d::FONT) as u32, read_u16(item + g::TEXT_COLOUR) as u32, item + d::TEXT, read_i32(item + d::CURSOR));
+    let crest = if on(Opt::Crests) { crest_of_widget(item) } else { 0 };
+    let dy = dy + if look { menu_icon_of_widget(item, text_colour) - look_title_lift(item) } else { 0 };
+    let mut font = if look { look_font(item) } else { read_u16(item + d::FONT) };
+    if on(Opt::BiggerText) && font > 0 {
+        // a word wider than its box is not drawn at all (Competitions, CM Challenge in the menu): the size below then
+        let wide = read_i32(item + d::X2) - read_i32(item + d::X1) - crest.abs();
+        let text = core::ffi::CStr::from_ptr((item + d::TEXT) as *const i8).to_bytes();
+        let words = || text.split(|c| b" \n".contains(c));
+        // (a menu button has room for two lines: Aston Villa Tactics)
+        let lines = words().fold((1, 0), |(n, used), w| {
+            let w = inbox::text_width(font as usize, w);
+            if used > 0 && used + 6 + w > wide - 4 { (n + 1, w) } else { (n, used + 6 + w) }
+        }).0;
+        let menu = read_u32(item + d::STYLE) & 0x8000_0000 != 0;
+        if text.len() < 40 && (menu && lines > 2 || words().any(|w| w.len() > 5 && inbox::text_width(font as usize, w) > wide - 12)) {
+            font -= 1;
+        }
+    }
+    let indent = if look { squad_name_indent(item) } else { 0 };
+    guio_text_box(read_i32(item + d::X1) + dx + crest.max(0) + indent, read_i32(item + d::Y1) + dy, read_i32(item + d::X2) + dx + crest.min(0), read_i32(item + d::Y2) + dy,
+        read_u32(item + m::FIELD_10), font as u32, text_colour as u32, item + d::TEXT, read_i32(item + d::CURSOR));
+    if look {
+        look_back_next(item, font, dx, dy);
+    }
     if let Some(k) = cut {
         write_u8(item + d::TEXT + k, 1);
     }
@@ -583,6 +629,9 @@ pub(crate) fn guio_centre(lo: i32, hi: i32, size: i32) -> i32 {
 /// in height; `dx`, `dy` = the pressed offset.
 pub(crate) unsafe fn guio_popup_arrow(item: usize, glyph: usize, at_left: bool, dx: i32, dy: i32, colour: u32) {
     use display_item as d;
+    if on(Opt::ModernLook) {
+        return look_chevron(item, glyph, at_left, dx, dy, colour);
+    }
     let (w, h) = (read_u8(glyph) as i32, read_u8(glyph + 1) as i32);
     let (x1, x2) = (read_i32(item + d::X1), read_i32(item + d::X2));
     let x = if c_string_len(item + d::TEXT) != 0 {
@@ -599,14 +648,16 @@ pub(crate) unsafe fn guio_popup_arrow(item: usize, glyph: usize, at_left: bool, 
 pub(crate) unsafe fn guio_mark(item: usize, code: u32, glyph: usize, colour: u32, dx: i32, dy: i32) {
     use display_item as d;
     let (x1, y1, x2, y2) = (read_i32(item + d::X1), read_i32(item + d::Y1), read_i32(item + d::X2), read_i32(item + d::Y2));
+    // (free of the edge of a button or tab in the calm look)
+    let gap = if on(Opt::CalmLook) && on(Opt::ModernLook) && look_keeps_back(item) { 14 } else { 4 };
     if read_i32(G_FONT_MODE) != -1 {
         let mut symbol = [0u8; 4];
         let format: unsafe extern "C" fn(*mut u8, usize, ...) -> i32 = core::mem::transmute(FN_CRT_SPRINTF);
         format(symbol.as_mut_ptr(), 0x99ec1c, code);
-        guio_text_box(x1 + dx, y1 + dy, x2 + dx - 4, y2 + dy, 0x48, 0, read_u16(item + guio_fields::TEXT_COLOUR) as u32, symbol.as_ptr() as usize, -1);
+        guio_text_box(x1 + dx, y1 + dy, x2 + dx - gap, y2 + dy, 0x48, 0, read_u16(item + guio_fields::TEXT_COLOUR) as u32, symbol.as_ptr() as usize, -1);
     } else {
         let (w, h) = (read_u8(glyph) as i32, read_u8(glyph + 1) as i32);
-        guio_glyph(x2 - w + dx - 4, guio_centre(y1, y2, h) + dy, colour, glyph);
+        guio_glyph(x2 - w + dx - gap, guio_centre(y1, y2, h) + dy, colour, glyph);
     }
 }
 

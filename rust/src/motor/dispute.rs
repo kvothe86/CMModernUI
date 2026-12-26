@@ -506,7 +506,8 @@ pub(crate) unsafe extern "thiscall" fn file_complaint(this: usize, person: usize
     }
     covered!("sx09c_6 complaint filed");
     write_u8(read_usize(this + 4).wrapping_add(read_usize(person.addr())), 1);
-    let cut = |r: i16| ftol_x87((read_f64(rdata::F64_1) - exe::utils_random(0x15) as f64 * read_f64(rdata::F64_0_01)) * r as f64) as i16;
+    let range = if on(Opt::SmallComplaintLoss) { 2 } else { 0x15 };
+    let cut = |r: i16| ftol_x87((read_f64(rdata::F64_1) - exe::utils_random(range) as f64 * read_f64(rdata::F64_0_01)) * r as f64) as i16;
     let v = cut(person.player().current_reputation()); // sx09c_6: the reputations drop up to 20%
     person.player().set_current_reputation(v);
     let v = cut(person.player().home_reputation());

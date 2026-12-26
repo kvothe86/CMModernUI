@@ -51,7 +51,7 @@ pub(crate) unsafe extern "thiscall" fn scotland_rules_can_loan_player(_this: usi
         Some(d) => d,
     });
     let comp = club.division().addr();
-    if comp == owner.division().addr() && comp != 0 && read_usize(comp) == read_usize(KEY_CLUB_COMP_SCOTTISH_PREMIER_DIVISION) {
+    if comp == owner.division().addr() && comp != 0 && read_usize(comp) == read_usize(KEY_CLUB_COMP_SCOTTISH_PREMIER_DIVISION) && !on(Opt::TopDivisionLoans) {
         covered!("cqe_6 scotland same division");
         let r = read_usize(G_CLUB_COMP_TABLE).wrapping_add(read_usize(KEY_CLUB_COMP_SCOTTISH_PREMIER_DIVISION).wrapping_mul(0x6b));
         return refuse_loan(msg, reason, 0x9c4590, r, 0x1d);
@@ -79,7 +79,7 @@ pub(crate) unsafe extern "thiscall" fn scotland_rules_get_loan_period(_this: usi
     // 0x4d45f0: push a1; mov ecx, [0xae1050] -> thiscall, ret 4 (the month the season ends)
     let e = exe::contract_manager_season_end_month(read_usize(G_CONTRACT_MANAGER), a1) as i8;
     *end_month = e;
-    if ((player.age() as u8) as i8) < 0x16 {
+    if on(Opt::LoansToSeasonEnd) || ((player.age() as u8) as i8) < 0x16 {
         covered!("cqe_6 scotland until end of season");
         if *start_month < e {
             *end_year = *start_year;

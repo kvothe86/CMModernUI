@@ -144,7 +144,8 @@ pub(crate) unsafe extern "C" fn transfer_screens_build_bid_screen() {
                 }
                 let buyer = club_at((other.buyer_club_id() as i32) as isize).addr();
                 if bids_popup as i16 == -1 {
-                    let button = tel26_add_button([0x69, 0xf, 0x78, 0x23, 0x30, kit_b, 0xc, 1, kit_a, 0, 0, 0]);
+                    let [rx1, ry1, rx2, ry2] = look_related();
+                    let button = tel26_add_button([rx1, ry1, rx2, ry2, 0x30, kit_b, 0xc, 1, kit_a, 0, 0, 0]);
                     bids_popup = tel26_add_area(current_human_display(), [0, 0, 0, 0, 0, 0, 0, 0, 0x30, ts_colour(TS_COLOUR_POPUP), button]);
                 }
                 tel26_add_item(current_human_display(), [2, 0, 0, 0, 0, 0, 0, 0x10, ts_colour(TS_COLOUR_POPUP), ts_colour(G_GUI_COLOUR_YELLOW), 1, 1,
@@ -454,9 +455,9 @@ pub(crate) unsafe extern "C" fn transfer_screens_build_bid_screen() {
         if popup as i16 == -1 {
             continue;
         }
-        for k in 0..10u32 {
+        for k in 0..ts_fee_steps().len() as u32 {
             let mut cash: u32 = 0;
-            from_table(&mut cash, k, TS_FEE_STEPS.as_ptr(), 10);
+            from_table(&mut cash, k, ts_fee_steps().as_ptr(), ts_fee_steps().len() as u32);
             ts_money_text(cash, 5);
             tel26_add_item(current_human_display(), [2, 0, 0, 0, 0, 0, 0, 0x10, ts_colour(TS_COLOUR_POPUP), ts_colour(G_GUI_COLOUR_YELLOW), 1, 1,
                 ts_colour(G_GUI_COLOUR_BLACK), TS_TEXT as u32, 0, id, cash, popup]);
@@ -2499,6 +2500,12 @@ pub(crate) unsafe extern "C" fn compare_transfer_screens_open_shortlist_dialog(p
 pub(crate) unsafe extern "C" fn transfer_screens_open_comparison_prompt(player_id: usize, unused: u32, which: u32) {
     covered!("tel18_1 open comparison prompt");
     let _ = unused;
+    if on(Opt::NoComparisonQuestion) {
+        let set_compare: unsafe extern "thiscall" fn(usize, usize, u32, u32) = core::mem::transmute(TS_FN_SET_COMPARE_PLAYER);
+        let player = staff_at(read_u32(player_id) as i32 as isize).addr();
+        set_compare(read_usize(G_SCOUT_MANAGER), player, 0, if which as u8 == 1 { 1 } else { 2 });
+        return;
+    }
     if exe::screenmanager_open_screen(G_SCREEN_MANAGER, 0x8f4210usize, 0x8f44d0usize, 1, 0usize, 0) != 0 {
         let first = (which as u8 == 1) as usize;
         set_screen_param(0, read_u32(player_id) as usize);
@@ -3393,8 +3400,8 @@ pub(crate) unsafe extern "C" fn transfer_screens_build_transfer_status_screen() 
     }
     if popup as i16 != -1 {
         let mut cash: u32 = 0;
-        for k in 0..10u32 {
-            from_table(&mut cash, k, TS_FEE_STEPS.as_ptr(), 10);
+        for k in 0..ts_fee_steps().len() as u32 {
+            from_table(&mut cash, k, ts_fee_steps().as_ptr(), ts_fee_steps().len() as u32);
             exe::cash_format_money(TS_TEXT, 0x7d0, ts_display(cash, 5), 5);
             tel26_add_item(d, [2, 0, 0, 0, 0, 0, 0, 0x10, ts_colour(TS_COLOUR_POPUP), yellow, 1, 1, black, TS_TEXT as u32, 0, 0xb, cash, popup]);
         }
@@ -5450,6 +5457,14 @@ pub(crate) const TS_EQUALS: usize = 0x9afe78;
 pub(crate) const TS_CLUB_MANAGER: usize = 0xcf;
 
 /// The fee steps of the fee and clause popups.
+/// The fee steps of the offer drop-downs, by the option.
+pub(crate) fn ts_fee_steps() -> &'static [u32] {
+    if on(Opt::BiggerFeeSteps) {
+        &[0, 100000, 500000, 1000000, 5000000, 15000000, 30000000, 50000000, 75000000, 100000000, 125000000, 150000000, 175000000]
+    } else {
+        &TS_FEE_STEPS
+    }
+}
 pub(crate) const TS_FEE_STEPS: [u32; 10] = [0, 100000, 250000, 500000, 1000000, 2500000, 5000000, 10000000, 15000000, 20000000];
 
 /// `TRANSFER_OFFER::TRANSFER_OFFER()` (0x8e5680, thiscall, no arguments).

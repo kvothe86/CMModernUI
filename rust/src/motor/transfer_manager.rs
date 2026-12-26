@@ -126,6 +126,7 @@ pub(crate) unsafe extern "thiscall" fn add_transfer_offer(this: usize, offer: us
     }
     let mem = exe::crt_operator_new(0x41);
     let new = if mem != 0 { exe::new_transfer_offer(mem) } else { 0 };
+    ADDING_OFFER.fetch_add(1, Relaxed);
     write_usize(slot(slot_k), new);
     this.set_offer_count(this.offer_count().wrapping_add(1));
     let o = read_usize(slot(slot_k));
@@ -222,6 +223,7 @@ pub(crate) unsafe extern "thiscall" fn add_transfer_offer(this: usize, offer: us
     write_u8(reg, read_u8(reg) | 1);
     let reg = this.person_flags().wrapping_add(offer.target_staff_id().wrapping_mul(8));
     write_u8(reg + person_transfer_record::OFFER_COUNT, read_u8(reg + person_transfer_record::OFFER_COUNT).wrapping_add(1));
+    ADDING_OFFER.fetch_sub(1, Relaxed);
     let swap = offer.exchange_players();
     if !swap.is_null() {
         swap.set_cursor(swap.head());
@@ -5437,7 +5439,7 @@ pub(crate) unsafe extern "thiscall" fn find_next_window_open_date(this: usize, c
     exe::date_add_days(G_CURRENT_DATE, lp, 0x16d);
     let nation = club.nation().addr();
     let mut rule = 0usize;
-    for k in 0..28 {
+    for k in 0..0x1c {
         let r = read_usize(this.addr() + transfer_manager_fields::TRANSFER_RULES + k * 4);
         if read_usize(r + transfer_rules::NATION_ID) == nation {
             rule = r;
@@ -5656,7 +5658,7 @@ pub(crate) unsafe extern "thiscall" fn fill_squad_restrictions(this: usize, fixt
         return;
     }
     if kind != 4 {
-        for k in 0..28 {
+        for k in 0..0x1c {
             let r = read_usize(this.addr() + transfer_manager_fields::TRANSFER_RULES + k * 4);
             let home = if kind == 2 {
                 read_usize(r + transfer_rules::CONTINENT_ID) == continente && read_u8(r + transfer_rules::SCOPE) == 2
@@ -5671,6 +5673,10 @@ pub(crate) unsafe extern "thiscall" fn fill_squad_restrictions(this: usize, fixt
         }
     }
     if so_main == 0 {
+        return;
+    }
+    if on(Opt::NoForeignLimits) {
+        clear_restriction_table(t);
         return;
     }
     let v = if *t.add(5) != 0xff { *t.add(5) } else { *t.add(3) };
@@ -5848,13 +5854,25 @@ pub(crate) unsafe fn llist_collect(l: Llist) -> Vec<usize> {
 
 /// Body of TRANSFER_MANAGER::can_club_bid_for_player (`can_club_bid_for_player`) over a built local list: returns (reason, allowed).
 pub(crate) unsafe fn can_club_bid_body(this: TransferManagerFields, player: Staff, club: Club, ignorar_abertas: u32, l: Llist) -> (u16, u32) {
+    if must_stay_in_nation(player, club) {
+        return (0x27, 0); // cannot leave the nation
+    }
+    let r = player_can_be_bid_for(this, player, ignorar_abertas, l);
+    if r.1 == 0 { r } else { club_rules_allow_bid(player, club) }
+}
+
+/// The nation that keeps its players (the first rule of `can_club_bid_body`).
+pub(crate) unsafe fn must_stay_in_nation(player: Staff, club: Club) -> bool {
     let nat = player.nation();
     if !nat.is_null() && read_usize(nat.addr()) == read_usize(KEY_NATION_SAUDI_ARABIA) {
         let cc = player.club_job();
-        if (cc.is_null() || cc.nation() == nat) && !club.is_null() && club.nation() != nat {
-            return (0x27, 0); // cannot leave the nation
-        }
+        return (cc.is_null() || cc.nation() == nat) && !club.is_null() && club.nation() != nat;
     }
+    false
+}
+
+/// The part of `can_club_bid_body` that is the same whatever club asks: agreements, exchanges, the free transfer queue, offers.
+pub(crate) unsafe fn player_can_be_bid_for(this: TransferManagerFields, player: Staff, ignorar_abertas: u32, l: Llist) -> (u16, u32) {
     let mark = this.person_flags().wrapping_add(read_usize(player.addr()).wrapping_mul(8));
     if read_u8(mark) & 0x40 != 0 {
         if exe::contract_manager_find_agreed_contract_offer(read_usize(G_CONTRACT_MANAGER), read_usize(player.addr()) as i32) != 0 {
@@ -5898,6 +5916,11 @@ pub(crate) unsafe fn can_club_bid_body(this: TransferManagerFields, player: Staf
             e = exe::llist_get_next(l);
         }
     }
+    (0, 1)
+}
+
+/// The rules of the club that asks (the last part of `can_club_bid_body`).
+pub(crate) unsafe fn club_rules_allow_bid(player: Staff, club: Club) -> (u16, u32) {
     if club.is_null() || player.is_null() || player.player().is_null() {
         return (0, 1);
     }
@@ -7276,7 +7299,7 @@ pub(crate) unsafe extern "thiscall" fn build_cash_offer_option(_this: usize, clu
 
 /// Transfer rules of nation `nacao` among the 28 at this+0x8ac (matching +0xa), or 0.
 pub(crate) unsafe fn nation_transfer_rules_or_zero(this: TransferManagerFields, nation: Nation) -> usize {
-    for k in 0..0x1cusize {
+    for k in 0..0x1c {
         let r = read_usize(this.addr() + transfer_manager_fields::TRANSFER_RULES + k * 4);
         if read_usize(r + transfer_rules::NATION_ID) == nation.addr() {
             return r;
@@ -7787,7 +7810,7 @@ pub(crate) unsafe extern "thiscall" fn check_board_veto(_this: usize, offer: usi
     }
     if reply & 0x800 != 0 {
         give(0x17);
-        return 1;
+        return !on(Opt::BoardAcceptsOffers) as u32;
     }
     if reply & 0x200 != 0 {
         give(0x18);
@@ -7979,7 +8002,7 @@ pub(crate) unsafe extern "thiscall" fn get_ineligibility_code(this: usize, playe
     if kind == 0xff || kind == 4 {
         return 0;
     }
-    for k in 0..28 {
+    for k in 0..0x1c {
         let r = read_usize(this.addr() + transfer_manager_fields::TRANSFER_RULES + k * 4);
         let home = if kind == 2 {
             read_usize(r + transfer_rules::CONTINENT_ID) == continente && *((r + transfer_rules::SCOPE) as *const u8) == 2
@@ -8160,7 +8183,7 @@ pub(crate) unsafe extern "thiscall" fn future_transfer_assign(this: usize, sourc
 
 /// Transfer rules of the nation among the 28 pointers at [manager+0x8ac] (matching +0xa), or 0.
 pub(crate) unsafe fn nation_transfer_rules(manager: TransferManagerFields, nation: Nation) -> usize {
-    (0..28)
+    (0..0x1c)
         .map(|i| read_usize(manager.addr() + transfer_manager_fields::TRANSFER_RULES + 4 * i))
         .find(|&r| read_usize(r + transfer_rules::NATION_ID) == nation.addr())
         .unwrap_or(0)
@@ -8413,6 +8436,9 @@ pub(crate) unsafe extern "thiscall" fn get_exchange_negotiations_for_player(mana
     total
 }
 
+/// Offers in the vector but not yet in `OFFER_COUNT` (inside `add_transfer_offer`).
+static ADDING_OFFER: AtomicUsize = AtomicUsize::new(0);
+
 /// First offer in the manager's vector [this] (count [this+4]) whose target id (+0xc) is `id`, or 0.
 pub(crate) unsafe fn offer_for_player(this: TransferManagerFields, id: i32) -> usize {
     let offers = read_usize(this.addr());
@@ -8434,6 +8460,12 @@ pub(crate) unsafe extern "thiscall" fn get_offers_for_player(this: usize, person
     // the original reads the id before testing the pointer
     let id = core::ptr::read_volatile(person);
     if !person.is_null() && id >= read_i32(G_STAFF_COUNT) {
+        return 0;
+    }
+    // nobody has an offer in for him (an offer being added is in the list before it is counted: then search)
+    if id >= 0 && ADDING_OFFER.load(Relaxed) == 0
+        && read_u8(TransferManagerFields(this).person_flags().wrapping_add(id as usize * 8) + person_transfer_record::OFFER_COUNT) == 0
+    {
         return 0;
     }
     let e = Offer(offer_for_player(TransferManagerFields(this), id));
@@ -8978,9 +9010,19 @@ pub(crate) unsafe extern "thiscall" fn hold_offers_at_window_close(this: usize, 
 /// gets the date (`offer::DUE_DATE`) and the slice (`due_slice`) of the plan (`vacancy_schedule_plan`) and its
 /// `offer::SLOT_INDEX` (4 bytes) goes into the bucket (`exe::llist_add_tail`, which allocates); returns what
 /// `exe::llist_add_tail` returns. No SEH, no random draw.
+///
+/// Fix: an offer that is no longer in the table is left alone (0). The news of a negotiation can be answered at once by
+/// the buyer's own assistant with a better bid, which frees the offer the caller still holds; the original then wrote
+/// into freed memory. The new bid has its own date.
 /// Original: `TRANSFER_MANAGER::schedule_offer` (0x8c6220, transfer_manager.cpp, thiscall, ret 0xc).
 pub(crate) unsafe extern "thiscall" fn schedule_offer(this: usize, offer: usize, days: u32, slices: u32) -> u32 {
     let this = TransferManagerFields(this);
+    // ponytail: a walk over the table; keep a set of live offers if this ever shows in a profile
+    let table = read_usize(this.addr());
+    if !(0..this.offer_capacity()).any(|k| read_usize(table + 4 * k) == offer) {
+        crate::registro::linha("transfers: an offer replaced by a newer one is not planned again");
+        return 0;
+    }
     let offer = Offer(offer);
     covered!("cpn_5 schedule offer");
     if this.current_year() == 0 {
@@ -9117,8 +9159,8 @@ pub(crate) unsafe extern "thiscall" fn transfer_manager_get_loan_period(this: us
     let this = TransferManagerFields(this);
     let club = Club(club);
     let nation = club.nation().addr();
-    let mut rule = this.transfer_rules();
-    for k in 0..0x1cusize {
+    let mut rule = read_usize(this.addr() + transfer_manager_fields::TRANSFER_RULES);
+    for k in 0..0x1c {
         let r = read_usize(this.addr() + transfer_manager_fields::TRANSFER_RULES + k * 4);
         if read_usize(r + transfer_rules::NATION_ID) == nation {
             if r != 0 {
@@ -11409,7 +11451,7 @@ pub(crate) unsafe extern "thiscall" fn collect_offer_news_recipients(this: usize
         l.set_cursor(l.head());
         loop {
             let e = exe::llist_get_next(l);
-            if e == 0 {
+            if e == 0 || on(Opt::HidePrivateBids) {
                 break;
             }
             let id = read_usize(e + 4); // list entry +4: the club id
