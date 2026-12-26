@@ -1237,12 +1237,20 @@ unsafe fn ensure(club: usize, seed: usize, season: i32) {
 }
 
 pub(crate) unsafe fn human_clubs() -> Vec<usize> {
+    // (a client: the list is game code on the host's records; `kits::is_human` asks the host)
+    if remote::CLIENT {
+        return Vec::new();
+    }
     challenge::human_list().into_iter().map(|(staff, _)| rd::<usize>(staff + 0x39)).filter(|&c| c != 0 && readable(c, CLUB_SIZE)).collect()
 }
 
 /// A club's sponsor this season: the signed one of a human club, a computer club's own pick.
 #[allow(static_mut_refs)]
 pub unsafe fn current(club: usize) -> Option<String> {
+    // (a client: the host's pick; here the club's finances are game code, user 2026-12-18 crash)
+    if remote::CLIENT {
+        return crate::kits::client_sponsor(club);
+    }
     // (a reserve side has its first team's sponsor, user 2026-12-16)
     if let Some(first) = crate::kits::first_team(club) {
         return current(first);

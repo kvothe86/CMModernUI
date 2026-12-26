@@ -1503,7 +1503,7 @@ pub unsafe fn input(mx: i32, my: i32, released: bool) -> Option<bool> {
                 if human_club_ptr() == Some(club) {
                     kits::open(club);
                 } else {
-                    kits::open_view(club, sponsor::human_clubs().contains(&club));
+                    kits::open_view(club, kits::is_human(club));
                 }
             }
             return Some(true);

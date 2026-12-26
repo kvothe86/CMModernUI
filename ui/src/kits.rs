@@ -174,9 +174,94 @@ unsafe fn club_index(club: usize) -> Option<usize> {
 
 #[allow(static_mut_refs)]
 unsafe fn saved(club: usize) -> Option<Saved> {
+    // (a client: the host keeps the kits; `load` asks the game for the managers' names and careers,
+    // game code that crashed a client on Kits and tactics, user 2026-12-18)
+    if remote::CLIENT {
+        return state(club)?.saved;
+    }
     load();
     let k = club_index(club)?;
     SAVED.iter().find(|s| s.0 == k).map(|s| s.1)
+}
+
+/// A club's kits as a network client has them from the host (key `z`): a human's club, the
+/// applied kits, this season's sponsor.
+struct State {
+    human: bool,
+    saved: Option<Saved>,
+    sponsor: Option<String>,
+}
+
+fn kit_word(k: &Kit) -> u32 {
+    u32::from_le_bytes([k.design, k.colours[0], k.colours[1], k.maker])
+}
+
+fn word_kit(w: u32) -> Kit {
+    let b = w.to_le_bytes();
+    Kit { design: b[0].min(23), colours: [b[1].min(21), b[2].min(21)], maker: b[3].min(11) }
+}
+
+/// The host's answer to a client's `z` (club, mode, two kits): mode 1 applies the kits first, to
+/// the client's own club only. Human flag, 1 and the saved record (else 0 and zeros), sponsor.
+pub(crate) unsafe fn remote(club: usize, mode: usize, kits: [u32; 2], own: bool) -> Option<Vec<u8>> {
+    if !prefetch::valid_club(club) {
+        return None;
+    }
+    if mode == 1 && own {
+        let r = store(club, [word_kit(kits[0]), word_kit(kits[1])]);
+        log(&format!("kits: a client's kits for {club:#x}: {r:?}"));
+    }
+    let mut out = vec![sponsor::human_clubs().contains(&club) as u8];
+    match saved(club) {
+        Some(s) => {
+            out.push(1);
+            for v in [kit_word(&s.kits[0]), kit_word(&s.kits[1]), s.season as u32, s.day.0 as u32, s.day.1 as u32] {
+                out.extend(v.to_le_bytes());
+            }
+        }
+        None => out.extend([0u8; 21]),
+    }
+    out.extend(to_latin1(&sponsor::current(club).unwrap_or_default()));
+    Some(out)
+}
+
+fn decode_state(v: &[u8]) -> Option<State> {
+    (v.len() >= 22).then_some(())?;
+    let w = |at: usize| u32::from_le_bytes(v[at..at + 4].try_into().unwrap());
+    let saved = (v[1] == 1).then(|| Saved { kits: [word_kit(w(2)), word_kit(w(6))], season: w(10) as i32, day: (w(14) as i32, w(18) as i32) });
+    let s: String = v[22..].iter().map(|&c| c as char).collect();
+    Some(State { human: v[0] == 1, saved, sponsor: (!s.is_empty()).then_some(s) })
+}
+
+#[cfg(test)]
+#[test]
+fn client_state_reads() {
+    let k = Kit { design: 7, colours: [3, 21], maker: 11 };
+    assert_eq!(word_kit(kit_word(&k)), k);
+    let mut v = vec![1u8, 1];
+    for x in [kit_word(&k), kit_word(&DEFAULT), 2026, 151, 2027] {
+        v.extend((x as u32).to_le_bytes());
+    }
+    v.extend(b"Brentjens");
+    let s = decode_state(&v).unwrap();
+    assert!(s.human && s.saved.unwrap().kits[0] == k && s.saved.unwrap().day == (151, 2027) && s.sponsor.as_deref() == Some("Brentjens"));
+    let mut none = vec![0u8; 22];
+    none[0] = 0;
+    assert!(decode_state(&none).unwrap().saved.is_none() && decode_state(&none).unwrap().sponsor.is_none());
+}
+
+unsafe fn state(club: usize) -> Option<State> {
+    decode_state(&ask_host(&key(b'z', &[club as u32, 0, 0, 0]))?)
+}
+
+/// A club's sponsor on a client (`sponsor::current`: the host's).
+pub(crate) unsafe fn client_sponsor(club: usize) -> Option<String> {
+    state(club)?.sponsor
+}
+
+/// A human manager's club (a client asks the host: its human list is game code).
+pub(crate) unsafe fn is_human(club: usize) -> bool {
+    if remote::CLIENT { state(club).is_some_and(|s| s.human) } else { sponsor::human_clubs().contains(&club) }
 }
 
 /// The kit season of a date: the year of the last 1 June.
@@ -206,9 +291,14 @@ unsafe fn club_pair(club: usize, k: usize) -> Option<[[u8; 3]; 2]> {
 /// sponsor of its own); else by name: the club named so, else the shortest one with that name as
 /// a word ("Jong Utrecht": FC Utrecht).
 // ponytail: cached per club record + name
-const LINKED_CLUB: usize = 0x540a50;
+pub(crate) const LINKED_CLUB: usize = 0x540a50;
 #[allow(static_mut_refs)]
 pub(crate) unsafe fn first_team(club: usize) -> Option<usize> {
+    // (a network client: `club` is the host's address, and 0x540a50 run here read the client's own
+    // memory there and crashed the client on Kits and tactics, user 2026-12-18: the host answers)
+    if remote::CLIENT {
+        return ask_host(&key(b'j', &[club as u32])).and_then(|v| word(&v)).filter(|&f| f != 0);
+    }
     // (by record and name: another save loaded may put another club at the same record)
     static mut SEEN: Vec<(usize, String, Option<usize>)> = Vec::new();
     let name = latin1(&game_text(club + 4, 51)).into_owned();
@@ -236,12 +326,38 @@ pub(crate) unsafe fn first_team(club: usize) -> Option<usize> {
     found
 }
 
+/// Switch 48 `no_b_signings`: the pair check in `Shortlist_Manager::assess_club_squad` 0x83cb40
+/// (call 0x540a50 at 0x83cc04, cdecl(club, *senior, 1)). The game leaves the B side of a pair out
+/// of the AI shortlist; a reserve side the game pairs none with (or whose pair flag +0x244 is
+/// unset: NickDLL's sides, user 2026-12-20 "het 2e team de hele tijd gevuld ... Alleen de youth
+/// intake") is answered as a B side too, so it signs nobody and fills only from the intake.
+pub unsafe extern "C" fn shortlist_link(club: usize, senior: *mut i32, flag: i32) -> usize {
+    let other = game::<extern "C" fn(usize, *mut i32, i32) -> usize>(LINKED_CLUB)(club, senior, flag);
+    if other != 0 {
+        return other;
+    }
+    match first_team(club) {
+        Some(first) if !senior.is_null() => {
+            *senior = 0;
+            // (once per club, to see it work: night 19)
+            static mut LOGGED: Vec<usize> = Vec::new();
+            #[allow(static_mut_refs)]
+            if !LOGGED.contains(&club) {
+                LOGGED.push(club);
+                crate::log(&format!("no B signings: {} left out of the AI shortlist (first team {})", latin1(&game_text(club + 4, 51)), latin1(&game_text(first + 4, 51))));
+            }
+            first
+        }
+        _ => 0,
+    }
+}
+
 /// A reserve side's first-team name ("Jong PSV": "PSV"), None: not a reserve side.
 fn reserve_core(name: &str) -> Option<String> {
     if let Some(r) = name.strip_prefix("Jong ") {
         return Some(r.trim().to_string());
     }
-    [" B", " II", " 2", " Reserves", " U21", " U23", " Castilla", " Atlètic"].iter().find_map(|s| name.strip_suffix(s)).map(|r| r.trim().to_string()).filter(|r| !r.is_empty())
+    [" B", " II", " 2", " Reserves", " U21", " U23", " U19", " U18", " U17", " Amateure", " Castilla", " Atlètic"].iter().find_map(|s| name.strip_suffix(s)).map(|r| r.trim().to_string()).filter(|r| !r.is_empty())
 }
 
 #[test]
@@ -392,7 +508,10 @@ pub unsafe fn worn(club: usize) -> Option<Dressed> {
         return Some(d);
     }
     let d = for_match(club, home);
-    WORN = Some((key, d));
+    // (a client: not kept, the host's kits may come a moment later)
+    if !remote::CLIENT {
+        WORN = Some((key, d));
+    }
     Some(d)
 }
 
@@ -610,7 +729,7 @@ pub unsafe fn open_view(club: usize, human: bool) {
 pub unsafe fn maker_of(club: usize) -> u8 {
     match saved(club) {
         Some(s) if s.kits[0].maker != 0 => s.kits[0].maker,
-        _ if sponsor::human_clubs().contains(&club) => 0,
+        _ if is_human(club) => 0,
         _ => ai_maker(club),
     }
 }
@@ -633,28 +752,43 @@ unsafe fn locked_until(club: usize) -> Option<i32> {
     (kit_season(day, year) <= s.season && s.day != (day, year)).then_some(s.season + 1)
 }
 
+/// The kits applied to a club: kept in the game's kits file, the club's colours set.
 #[allow(static_mut_refs)]
-unsafe fn apply() {
-    if let Some(y) = locked_until(CLUB) {
-        MESSAGE = format!("Wait until 1 June to change your kit (1 June {y}).").into_bytes();
-        return;
+unsafe fn store(club: usize, kits: [Kit; 2]) -> Result<(), String> {
+    if let Some(y) = locked_until(club) {
+        return Err(format!("Wait until 1 June to change your kit (1 June {y})."));
     }
-    let (Some(k), false) = (club_index(CLUB), FILE.is_empty()) else {
-        MESSAGE = b"Could not save".to_vec();
-        return;
+    let (Some(k), false) = (club_index(club), FILE.is_empty()) else {
+        return Err("Could not save".into());
     };
     let (day, year) = today();
     SAVED.retain(|s| s.0 != k);
-    SAVED.push((k, Saved { kits: EDIT, season: kit_season(day, year), day: (day, year) }));
+    SAVED.push((k, Saved { kits, season: kit_season(day, year), day: (day, year) }));
     save();
-    // (a network client's CLUB is the host's address: written here it hit the client's own
-    // memory, review 2026-12-16)
-    // ponytail: a client's kits are kept but its club colours stay; a host order would set them
-    if !remote::CLIENT {
-        set_club_colours(CLUB, EDIT);
-    }
+    set_club_colours(club, kits);
     WORN = None;
-    MESSAGE = b"Saved".to_vec();
+    Ok(())
+}
+
+#[allow(static_mut_refs)]
+unsafe fn apply() {
+    // (a client: the host keeps and applies them, its own club only; CLUB is the host's address)
+    if remote::CLIENT {
+        if let Some(y) = locked_until(CLUB) {
+            MESSAGE = format!("Wait until 1 June to change your kit (1 June {y}).").into_bytes();
+            return;
+        }
+        let k = key(b'z', &[CLUB as u32, 1, kit_word(&EDIT[0]), kit_word(&EDIT[1])]);
+        remote::forget(&k);
+        let _ = ask_host(&k);
+        remote::forget(&key(b'z', &[CLUB as u32, 0, 0, 0]));
+        MESSAGE = b"Saved".to_vec();
+        return;
+    }
+    MESSAGE = match store(CLUB, EDIT) {
+        Ok(()) => b"Saved".to_vec(),
+        Err(e) => e.into_bytes(),
+    };
 }
 
 /// The Kit Designer over the content area (the flip pass), as Nano Banana's mockup 2 the user chose

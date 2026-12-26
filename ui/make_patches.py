@@ -66,6 +66,7 @@ FEATURES = [
     ('instant_result', 'Instant Result', "An Instant result button under Commentary Speed before kick-off: the match is played at once with your starting line-up, the substitutions made as the assistant would. Single player only."),
     ('kits', 'Kit Designer', "Needs Assistant Pick and Tactics Pitch. A Kit designer item in the squad screen's Assistant menu: home and away kits from 24 designs, 20 colours and a manufacturer, changed once a season from 1 June; the tactics pitch dresses your eleven in the kit for the next match, the away kit when the home kits clash."),
     ('faster_days', 'Faster Days', "The AI transfer search (Shortlist_Manager 0x83f3a0) waits on memory for every candidate: this loads the staff and contract records of later candidates ahead of time, the Bosman Edition's idea. It reads nothing into the game and writes nothing, so the game makes the same decisions."),
+    ('no_b_signings', 'No B-team Signings', "B, reserve and youth sides (Jong, II, B, U21, U19...) sign nobody through the AI transfer search: they fill only from the youth intake and the first team. The game already leaves the B side of its own pairs out; this does the same for sides it does not pair."),
 ]
 
 

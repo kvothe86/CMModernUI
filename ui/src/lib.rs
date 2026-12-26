@@ -775,6 +775,10 @@ static mut NEWS_DATE: Option<(i32, i32, i32, i32, Vec<u8>, u32)> = None;
 pub(crate) static mut DATE_X: (i32, i32) = (i32::MIN, 0);
 /// The selected news row: y, date, headline.
 static mut SELECTED_ROW: (i32, Vec<u8>, Vec<u8>) = (i32::MIN, Vec::new(), Vec::new());
+#[allow(static_mut_refs)]
+pub(crate) unsafe fn selected_title() -> Vec<u8> {
+    SELECTED_ROW.2.clone()
+}
 /// The row being drawn is the selected one: its box came after its date cell.
 static mut SELECTED_FRESH: bool = false;
 /// The story on the news screen this frame: header box, headline, date, font, story text.
@@ -3425,7 +3429,7 @@ fn set_setting(key: &str, value: &str) {
 
 /// Every feature has its own switch in cmui.ini (`name=0` turns it off; missing names are
 /// written as on), so each can become a separate misc patch.
-const FEATURES: [&str; 48] = [
+const FEATURES: [&str; 49] = [
     "theme", "tabs", "attribute_bars", "crests", "profile", "stats_table", "news", "club_header",
     "squad_list", "tactics_pitch", "match_screen", "compare_screen", "menu_fixes", "status_bars",
     "search_ability", "scout_stars", "assistant_pick", "team_report", "honours", "export_button",
@@ -3433,7 +3437,7 @@ const FEATURES: [&str; 48] = [
     "squad_table", "table_icons", "background_show", "modern_buttons", "challenge", "career_goals",
     "coach", "weather_icons", "form_timeline", "match_card", "season_review", "national_pool",
     "saved_lineups", "flat_buttons", "pl_report", "stadium", "music", "fans", "next_five",
-    "milestones", "instant_result", "kits", "faster_days",
+    "milestones", "instant_result", "kits", "faster_days", "no_b_signings",
 ];
 /// Every feature in every list that names the switches (user, 2026-11-07: a solid safeguard
 /// against folders and tools that differ): make_exe.py's count, make_patches.py, install.py,
@@ -3469,6 +3473,7 @@ pub const MILESTONES: usize = 44; // birthdays and club milestones of the human 
 const INSTANT_RESULT: usize = 45; // an Instant result button under Commentary Speed before kick-off, single player (`instant.rs`)
 const KITS: usize = 46; // the Kit Designer, kits on the tactics pitch with kit clash (`kits.rs`)
 const FASTER_DAYS: usize = 47; // faster days: a prefetch in the shortlist search's candidate loop (`speed.rs`)
+const NO_B_SIGNINGS: usize = 48; // reserve / B / youth sides left out of the AI shortlist: they fill only from the intake (`kits::shortlist_link`)
 const SEARCH_ABILITY: usize = 14;
 const SCOUT_STARS: usize = 15;
 const ASSISTANT_PICK: usize = 16;
@@ -8225,6 +8230,14 @@ unsafe fn host_answer(channel: i16, key: &[u8]) -> Option<Vec<u8>> {
         // ('K' is taken: a club's page)
         b'k' => Some(coach::remote_data(channel)),
         b'U' => prefetch::valid_club(staff).then(|| scout::best_three(staff).iter().flat_map(|&s| (s as u32).to_le_bytes()).collect()),
+        // a reserve side's first team (`kits::first_team`: the game's own pair, 0 none)
+        b'j' => prefetch::valid_club(staff).then(|| le(kits::first_team(staff).unwrap_or(0))),
+        // a club's kits for a client (club, mode, two kits: mode 1 applies them, its own club only)
+        b'z' => {
+            let manager = rd::<usize>(CHANNEL_MANAGER + 0x300 * channel.max(0) as usize);
+            let own = readable(manager, 0x3d) && rd::<usize>(manager + 0x39) == arg(0);
+            kits::remote(arg(0), arg(1), [arg(2) as u32, arg(3) as u32], own)
+        }
         // a club's saved line-ups (its index): the three shapes for a client's strip
         b'l' => lineups::remote_summary(arg(0)),
         // the scout ratings of the client's search screen (its screen number keeps it fresh)
@@ -8825,6 +8838,9 @@ extern "system" fn DllMain(module: usize, reason: u32, _reserved: usize) -> i32 
             }
             if on(FASTER_DAYS) {
                 speed::install();
+            }
+            if on(NO_B_SIGNINGS) {
+                patch_call(0x83cb40, 0xd0, kits::LINKED_CLUB, kits::shortlist_link as usize);
             }
             if on(BIGGER_TEXT) {
                 patch_call(ADD_ITEM, 528, WIDGET_INIT, widget_init as usize);

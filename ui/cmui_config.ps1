@@ -53,7 +53,8 @@ $switches = @(
     @('milestones', 'Birthdays and Milestones', 'News items for a player''s birthday and club milestones (games, goals).'),
     @('instant_result', 'Instant Result', 'Match screen, before kick-off: a button that plays the match at once, your line-up, the assistant''s substitutions. Single player only.'),
     @('kits', 'Kit Designer', 'Squad screen Assistant menu: design home and away kits (once a season from 1 June); the tactics pitch shows the kit for the next match, with kit clash. Needs Assistant Pick.'),
-    @('faster_days', 'Faster Days', 'Loads the records the AI transfer search needs ahead of time (Bosman Edition idea). The game makes the same decisions.')
+    @('faster_days', 'Faster Days', 'Loads the records the AI transfer search needs ahead of time (Bosman Edition idea). The game makes the same decisions.'),
+    @('no_b_signings', 'No B-team Signings', 'B, reserve and youth sides sign no free agents or transfers: they fill only from the youth intake and the first team.')
 )
 $extras = @(
     @('hide_ca_pa', 'Hide CA/PA', 'Hide the CA and PA stars on profiles (also the Hide button in the game).'),
@@ -91,7 +92,7 @@ function Add-Box($item, $x, $y, $on) {
     $b = New-Object Windows.Forms.CheckBox
     $b.Text = $item[1]
     $b.Location = New-Object Drawing.Point($x, $y)
-    $b.Size = New-Object Drawing.Size(200, 24)
+    $b.Size = New-Object Drawing.Size(150, 24)
     $b.Checked = $on
     $tips.SetToolTip($b, $item[2])
     $b.Tag = "$($item[1]): $($item[2])"
@@ -101,8 +102,9 @@ function Add-Box($item, $x, $y, $on) {
 }
 for ($i = 0; $i -lt $switches.Count; $i++) {
     $name = $switches[$i][0]
-    # (three columns of thirteen: the window is 640 wide; 37 switches since 2026-11-07)
-    Add-Box $switches[$i] (24 + 205 * [math]::Floor($i / 13)) (14 + 25 * ($i % 13)) ($values[$name] -ne '0')
+    # (four columns of thirteen: the window is 640 wide; the fourth was off the window from 40
+    # switches on, 2026-12-20)
+    Add-Box $switches[$i] (24 + 153 * [math]::Floor($i / 13)) (14 + 25 * ($i % 13)) ($values[$name] -ne '0')
 }
 for ($i = 0; $i -lt $extras.Count; $i++) {
     Add-Box $extras[$i] (24 + 300 * $i) 425 ($values[$extras[$i][0]] -eq '1')

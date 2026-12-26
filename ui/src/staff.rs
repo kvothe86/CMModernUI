@@ -97,7 +97,10 @@ pub unsafe fn client_full_report(mx: i32, my: i32) -> bool {
         return false;
     }
     let heads = ["physio's monthly report - ", "youth coach's monthly report - ", "chief scout's monthly report - ", "pete cheesecorner report"];
-    let Some(kind) = crate::LABELS.iter().filter_map(|b| heads.iter().position(|h| b.4.starts_with(h)).map(|k| (b.1, k))).max().map(|(_, k)| k) else { return false };
+    // (the selected row's title first: in the inbox the list rows run below the story's title, so
+    // the lowest headline was often another report's row, 2026-12-18)
+    let selected = latin1(&crate::selected_title()).to_lowercase();
+    let Some(kind) = heads.iter().position(|h| selected.starts_with(h)).or_else(|| crate::LABELS.iter().filter_map(|b| heads.iter().position(|h| b.4.starts_with(h)).map(|k| (b.1, k))).max().map(|(_, k)| k)) else { return false };
     // (Pete Cheesecorner's: his paper, `paper.rs`)
     if kind == 3 {
         paper::open_client();

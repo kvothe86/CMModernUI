@@ -652,6 +652,9 @@ static mut OPENED_AT: Option<std::time::Instant> = None;
 /// A client's last order, and the last refresh asked after it (`flip`).
 static mut ORDERED_AT: Option<std::time::Instant> = None;
 static mut LAST_ASK: u128 = 0;
+/// A client's order is on its way: the armed button stays lit as "SENT" until the host's answer
+/// (user 2026-12-18: the sponsor fell back to before the order for a moment).
+static mut SENT: bool = false;
 /// The new stadium: the size picked (of `sizes_above`), its name being typed, Enter pressed, a
 /// key since the last frame.
 static mut NEW_PICK: usize = 0;
@@ -755,7 +758,7 @@ unsafe fn fetch(kind: u8, amount: i32, name: &[u8]) {
 /// Opens the ground of a club (the Finances tab's Stadium button).
 #[allow(static_mut_refs)]
 pub unsafe fn open(club: usize) {
-    (CLUB, ARMED, GROUND, OPENED_AT) = (club, None, None, Some(std::time::Instant::now()));
+    (CLUB, ARMED, GROUND, OPENED_AT, SENT) = (club, None, None, Some(std::time::Instant::now()), false);
     (NAMING, NEW_PICK) = (false, 0);
     TYPED.clear();
     fetch(0, 0, &[]);
@@ -1639,6 +1642,9 @@ pub unsafe fn flip() {
         let ms = t.elapsed().as_millis();
         if ms > 6000 {
             ORDERED_AT = None;
+            if std::mem::take(&mut SENT) {
+                ARMED = None;
+            }
         } else if ms > 400 && ms / 400 != LAST_ASK {
             // (forgotten once, at the first refresh: the order is asked before it, so the host
             // answers this after the order; forgotten each time, its answer was dropped unread)
@@ -1650,6 +1656,9 @@ pub unsafe fn flip() {
             if let Some(g) = ask_host(&k).and_then(|t| decode(&String::from_utf8_lossy(&t))) {
                 GROUND = Some(g);
                 REDRAW = true;
+                if std::mem::take(&mut SENT) {
+                    ARMED = None;
+                }
             }
         }
     }
@@ -2289,7 +2298,15 @@ pub unsafe fn input(mx: i32, my: i32, released: bool) -> Option<bool> {
         // (real money: the first click asks, the second orders; an item, an offer, a term: the
         // same one twice)
         if ARMED == Some(kind) && (!matches!(kind, ITEM | SPONSOR_SIGN | NAMING_RIGHTS) || ARMED_ITEM == amount as usize) {
-            ARMED = None;
+            if SENT {
+                return Some(true);
+            }
+            // (a client: lit until the host's answer is in, `flip`)
+            if remote::CLIENT {
+                SENT = true;
+            } else {
+                ARMED = None;
+            }
             fetch(kind, amount, &[]);
         } else {
             ARMED = Some(kind);
@@ -2728,7 +2745,7 @@ unsafe fn sponsor_view(g: &Ground, o: (i32, i32, i32, i32), (ty, gap, pad, l, m)
             let armed = ARMED == Some(*kind) && ARMED_ITEM == *amount as usize;
             let (t, bt, e) = if armed { gold } else if HOVER == Some(b) { lit } else { blue };
             gradient(b, t, bt, e, 4);
-            let label = to_latin1(if armed { "SURE?" } else { label });
+            let label = to_latin1(if armed && SENT { "SENT" } else if armed { "SURE?" } else { label });
             text_at((b.0 + b.2) / 2, b.1, b.3, fit(&[f2, f1], &label, bw - 4), WHITE, &label, 1);
             BUTTONS.push((b, *kind, *amount));
             bx = b.0 - m / 2;
@@ -2781,7 +2798,7 @@ unsafe fn sponsor_view(g: &Ground, o: (i32, i32, i32, i32), (ty, gap, pad, l, m)
             gradient(b, t, bt, e, 4);
             // (the longest form that fits: at 1280x800 "3 YEARS: $874,800" ran over the next
             // button, 2026-12-15)
-            let forms: Vec<Vec<u8>> = if armed { vec!["CLICK AGAIN TO SELL".into(), "SURE?".into()] } else { vec![format!("{years} YEARS: {}", g.money(sum)), format!("{years}Y {}", g.money(sum)), format!("{years}Y {}", finreport::Money { symbol: g.symbol.clone(), rate: g.rate }.millions(sum))] }.iter().map(|s: &String| to_latin1(s)).collect();
+            let forms: Vec<Vec<u8>> = if armed && SENT { vec!["SENT".into()] } else if armed { vec!["CLICK AGAIN TO SELL".into(), "SURE?".into()] } else { vec![format!("{years} YEARS: {}", g.money(sum)), format!("{years}Y {}", g.money(sum)), format!("{years}Y {}", finreport::Money { symbol: g.symbol.clone(), rate: g.rate }.millions(sum))] }.iter().map(|s: &String| to_latin1(s)).collect();
             let label = forms.iter().find(|f| text_width(f1, f) <= tw3 - 6).cloned().unwrap_or_else(|| clip_text(f1, forms.last().unwrap(), tw3 - 6));
             text_at((b.0 + b.2) / 2, b.1, b.3, fit(&[f2, f1], &label, tw3 - 6), WHITE, &label, 1);
             BUTTONS.push((b, NAMING_RIGHTS, years));

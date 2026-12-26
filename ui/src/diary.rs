@@ -183,6 +183,21 @@ pub unsafe fn tick() {
     let name = |g: &u32| crate::tidy::path("cmui_diary", *g, "tsv");
     let Some(file) = games.iter().map(name).find(|f| *f == FILE).or_else(|| games.iter().map(name).find(|f| std::path::Path::new(f).exists())).or_else(|| games.first().map(name)) else { return };
     DAY = today;
+    // a slow day in cmui.log: the time since the last day began and cmui's own share of it (the
+    // user 2026-12-20: days near a month's end very slow; measured, not guessed)
+    struct Slow(std::time::Instant, Option<std::time::Duration>, (i16, i16));
+    impl Drop for Slow {
+        fn drop(&mut self) {
+            let own = self.0.elapsed();
+            let gap = self.1.filter(|g| g.as_secs() < 120);
+            if gap.is_some_and(|g| g.as_millis() > 1500) || own.as_millis() > 150 {
+                crate::log(&format!("day {} {}: {} ms since the day before, cmui {} ms", self.2 .0, self.2 .1, gap.map_or(-1, |g| g.as_millis() as i64), own.as_millis()));
+            }
+        }
+    }
+    static mut PREV: Option<std::time::Instant> = None;
+    let _slow = Slow(std::time::Instant::now(), PREV.map(|p| p.elapsed()), (today.0, today.1));
+    PREV = Some(std::time::Instant::now());
     if file != FILE {
         let text = std::fs::read_to_string(&file).unwrap_or_default();
         BALANCES = parse(&text);
