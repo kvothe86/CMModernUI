@@ -1,0 +1,14 @@
+[package]
+name = "tactics-lab"
+version = "0.1.0"
+edition = "2021"
+
+# build.py makes build/rust and build/cm0102-base: copies of the crates of this repository that link with MinGW.
+[dependencies]
+cm0102-nucleo = { path = "build/rust" }
+cm0102-base = { path = "build/cm0102-base" }
+
+[profile.release]
+panic = "abort"
+opt-level = 2
+strip = true
